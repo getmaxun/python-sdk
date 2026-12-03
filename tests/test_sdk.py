@@ -803,3 +803,223 @@ def test_sync_robots_are_plain_dicts_too(mock):
         assert json.loads(json.dumps(m.robots.list())) == [{"id": "r1", "name": "Home", "type": "scrape"}]
         robot.rename("New")
         assert robot["name"] == "New" and robot.name == "New"
+
+
+# ---------- page options, search filters, notices ----------
+
+from maxun import Cookie, PageOptions, ScrapePageOptions
+
+
+async def test_scrape_page_options_payload(mock, maxun):
+    route = mock.post("robots").respond(201, json={"data": robot_record()})
+    await maxun.scrape(
+        "S", "https://e.com", formats=["markdown", "rawHtml"],
+        page_options=ScrapePageOptions(
+            only_main_content=False, wait_for=1500, wait_for_selector=" #main ", timeout=45000,
+            include_tags=["article"], exclude_tags=["nav", ".ads"],
+            headers={"X_Custom_Header": "1", "Accept-Language": "de"},
+            cookies=[Cookie("session", "abc"), {"name": "lang", "value": "de", "domain": "e.com", "path": "/"}],
+            mobile=True, block_ads=True,
+        ),
+    )
+    meta = body(route)["meta"]
+    assert meta["formats"] == ["markdown", "rawHtml"]
+    assert meta["scrapeOptions"] == {
+        "onlyMainContent": False, "blockAds": True, "mobile": True, "waitFor": 1500, "timeout": 45000,
+        "waitForSelector": "#main", "includeTags": ["article"], "excludeTags": ["nav", ".ads"],
+        "headers": {"X_Custom_Header": "1", "Accept-Language": "de"},  # header names are not camelCased
+        "cookies": [{"name": "session", "value": "abc"},
+                    {"name": "lang", "value": "de", "domain": "e.com", "path": "/"}],
+    }
+
+
+async def test_scrape_page_options_dict_and_omitted(mock, maxun):
+    route = mock.post("robots").respond(201, json={"data": robot_record()})
+    await maxun.scrape.create("S", "https://e.com", page_options={"waitFor": 100, "only_main_content": True})
+    assert body(route)["meta"]["scrapeOptions"] == {"waitFor": 100, "onlyMainContent": True}
+    await maxun.scrape.create("S", "https://e.com")
+    assert "scrapeOptions" not in body(route)["meta"]
+    await maxun.scrape.create("S", "https://e.com", page_options=ScrapePageOptions())
+    assert "scrapeOptions" not in body(route)["meta"]
+
+
+async def test_set_page_options(mock, maxun):
+    mock.get("robots/r1").respond(json={"data": robot_record()})
+    route = mock.put("robots/r1").respond(json={"data": robot_record()})
+    robot = await maxun.robots.get("r1")
+    await robot.set_page_options({"mobile": True, "exclude_tags": ["footer"]})
+    assert body(route) == {"meta": {"scrapeOptions": {"mobile": True, "excludeTags": ["footer"]}}}
+    await robot.set_page_options(None)
+    assert body(route) == {"meta": {"scrapeOptions": None}}
+
+    mock.get("robots/c1").respond(json={"data": robot_record("c1", type_="crawl")})
+    crawl = await maxun.robots.get("c1")
+    with pytest.raises(ValueError, match="scrape robots"):
+        await crawl.set_page_options({"wait_for": 1})
+
+
+async def test_crawl_page_options(mock, maxun):
+    route = mock.post("crawl").respond(201, json={"data": robot_record(type_="crawl")})
+    await maxun.crawl("C", "https://e.com", limit=5, formats=["rawHtml"],
+                      page_options=PageOptions(exclude_tags=["nav"], headers={"x_token": "t"}, block_ads=True))
+    sent = body(route)
+    assert sent["formats"] == ["rawHtml"]
+    assert sent["crawlConfig"]["scrapeOptions"] == {"blockAds": True, "excludeTags": ["nav"], "headers": {"x_token": "t"}}
+    assert sent["crawlConfig"]["limit"] == 5 and "pageOptions" not in sent["crawlConfig"]
+
+    await maxun.crawl.create("C", "https://e.com", CrawlConfig(limit=3, page_options=PageOptions(wait_for=10)))
+    assert body(route)["crawlConfig"]["scrapeOptions"] == {"waitFor": 10}
+    await maxun.crawl.create("C", "https://e.com", {"limit": 3, "pageOptions": {"timeout": 5000}})
+    cfg = body(route)["crawlConfig"]
+    assert cfg["scrapeOptions"] == {"timeout": 5000} and "pageOptions" not in cfg and cfg["maxDepth"] == 3
+    await maxun.crawl.create("C", "https://e.com")
+    assert "scrapeOptions" not in body(route)["crawlConfig"]
+
+
+async def test_search_country_lang_and_page_options(mock, maxun):
+    route = mock.post("search").respond(201, json={"data": robot_record(type_="search")})
+    await maxun.search("Q", "ai", mode="scrape", time_range="week", country="DE", lang=" en ",
+                       formats=["markdown", "rawHtml"], page_options={"only_main_content": False})
+    sent = body(route)
+    assert sent["searchConfig"] == {
+        "query": "ai", "mode": "scrape", "limit": 10,
+        "filters": {"timeRange": "week", "country": "de", "lang": "en"},
+        "scrapeOptions": {"onlyMainContent": False},
+    }
+    assert sent["formats"] == ["markdown", "rawHtml"]
+
+    await maxun.search.create("Q", SearchConfig(query="ai", mode="scrape", country="gb", page_options=PageOptions(wait_for=5)))
+    cfg = body(route)["searchConfig"]
+    assert cfg["filters"] == {"country": "gb"} and cfg["scrapeOptions"] == {"waitFor": 5}
+    assert "country" not in cfg and "pageOptions" not in cfg
+
+    await maxun.search.create("Q", {"query": "ai", "filters": {"lang": "FR"}})
+    assert body(route)["searchConfig"]["filters"] == {"lang": "fr"}
+    await maxun.search("Q", "ai")
+    assert "filters" not in body(route)["searchConfig"]
+
+
+async def test_search_page_options_warn_in_discover_mode(mock, maxun):
+    route = mock.post("search").respond(201, json={"data": robot_record(type_="search")})
+    with pytest.warns(UserWarning, match='page_options only apply in mode="scrape"'):
+        await maxun.search("Q", "ai", page_options={"wait_for": 100})
+    assert body(route)["searchConfig"]["scrapeOptions"] == {"waitFor": 100}
+
+
+@pytest.mark.parametrize("country, lang, err", [
+    ("usa", None, ValueError), ("u1", None, ValueError), (None, "eng", ValueError),
+    (1, None, TypeError), (None, ["en"], TypeError),
+])
+async def test_search_rejects_bad_country_lang(maxun, country, lang, err):
+    with pytest.raises(err):
+        await maxun.search("Q", "ai", country=country, lang=lang)
+
+
+@pytest.mark.parametrize("options, err, match", [
+    ({"wait_for": -1}, ValueError, "wait_for"),
+    ({"wait_for": 60001}, ValueError, "wait_for"),
+    ({"wait_for": True}, TypeError, "wait_for"),
+    ({"timeout": 999}, ValueError, "timeout"),
+    ({"timeout": 120001}, ValueError, "timeout"),
+    ({"timeout": "5000"}, TypeError, "timeout"),
+    ({"wait_for_selector": "x" * 501}, ValueError, "wait_for_selector"),
+    ({"include_tags": ["a"] * 51}, ValueError, "at most 50"),
+    ({"exclude_tags": ["x" * 501]}, ValueError, "500"),
+    ({"exclude_tags": [""]}, ValueError, "empty"),
+    ({"include_tags": [1]}, TypeError, "include_tags"),
+    ({"headers": {f"h{i}": "v" for i in range(51)}}, ValueError, "at most 50"),
+    ({"headers": {"X-A": "v" * 4097}}, ValueError, "4096"),
+    ({"headers": {"X-A": "a\nb"}}, ValueError, "single-line"),
+    ({"headers": {"Host": "e.com"}}, ValueError, "Host"),
+    ({"headers": {"content-length": "1"}}, ValueError, "content-length"),
+    ({"headers": {"Cookie": "a=b"}}, ValueError, "cookies"),
+    ({"headers": {"bad header": "v"}}, ValueError, "invalid header name"),
+    ({"headers": {"X-A": 1}}, TypeError, "X-A"),
+    ({"headers": ["X-A"]}, TypeError, "headers"),
+    ({"cookies": [{"name": "a", "value": "b"}] * 101}, ValueError, "at most 100"),
+    ({"cookies": [{"name": 1, "value": "b"}]}, TypeError, "name"),
+    ({"cookies": [{"name": "a", "value": None}]}, TypeError, "value"),
+    ({"cookies": [{"name": " ", "value": "b"}]}, ValueError, "name"),
+    ({"cookies": [{"name": "a", "value": "b", "secure": True}]}, ValueError, "Unknown"),
+    ({"cookies": "a=b"}, TypeError, "cookies"),
+    ({"block_ads": "yes"}, TypeError, "block_ads"),
+    ({"onlyMainContent": 1}, TypeError, "only_main_content"),
+    ({"waitUntil": "load"}, ValueError, "Unknown"),
+    ("wait", TypeError, "page_options"),
+])
+async def test_page_options_validation(maxun, options, err, match):
+    with pytest.raises(err, match=match):
+        await maxun.scrape("S", "https://e.com", page_options=options)
+
+
+async def test_mobile_only_for_scrape(maxun):
+    with pytest.raises(ValueError, match="mobile only applies to scrape"):
+        await maxun.crawl("C", "https://e.com", page_options={"mobile": True})
+    with pytest.raises(ValueError, match="mobile only applies to scrape"):
+        await maxun.search("Q", "ai", mode="scrape", page_options=ScrapePageOptions(mobile=False))
+
+
+async def test_raw_html_format_accepted_and_documents_unchanged(maxun):
+    from maxun.scrape import SCRAPE_FORMATS
+    from maxun.client import DOCUMENT_PARSE_FORMATS
+    assert "rawHtml" in SCRAPE_FORMATS and "rawHtml" not in DOCUMENT_PARSE_FORMATS
+    with pytest.raises(ValueError, match="Invalid formats"):
+        await maxun.scrape("S", "https://e.com", formats=["raw_html"])
+
+
+NOTICE = {"action": "crawl", "stopReason": "time_limit", "truncated": True, "itemsCollected": 12, "detail": "x"}
+
+
+async def test_run_result_notices_and_raw_html(mock, maxun):
+    mock.get("robots/r1").respond(json={"data": robot_record()})
+    raw = {"runId": "x", "status": "success", "isTruncated": True, "notices": [NOTICE],
+           "data": {"markdown": "m", "rawHtml": "<html><body>m</body></html>"}}
+    mock.post("robots/r1/execute").respond(json={"data": raw})
+    robot = await maxun.robots.get("r1")
+    result = await robot.run(formats=["rawHtml"])
+    assert result.raw_html == "<html><body>m</body></html>" and result["rawHtml"] == result.raw_html
+    assert result.is_truncated is True and result.notices == [NOTICE]
+    assert result["isTruncated"] is True and result["notices"] == [NOTICE]
+
+    # Servers that send nothing (or no notices) give safe defaults and keep the dict unchanged.
+    mock.post("robots/r1/execute").respond(json={"data": {"runId": "y", "status": "success",
+                                                          "isTruncated": False, "notices": [],
+                                                          "data": {"markdown": "m"}}})
+    result = await robot.run()
+    assert result.is_truncated is False and result.notices == [] and result.raw_html is None
+    assert dict(result) == {"runId": "y", "status": "success", "markdown": "m"}
+    mock.post("robots/r1/execute").respond(json={"data": {"runId": "z", "status": "success", "data": {}}})
+    result = await robot.run()
+    assert result.is_truncated is False and result.notices == []
+
+    # A notice that is not a truncation is listed, but is_truncated stays False.
+    done = {**NOTICE, "stopReason": "limit_reached", "truncated": False}
+    mock.post("robots/r1/execute").respond(json={"data": {"runId": "w", "status": "success", "notices": [done]}})
+    result = await robot.run()
+    assert result.is_truncated is False and result.notices == [done] and result["isTruncated"] is False
+
+
+async def test_stored_runs_notices_and_raw_html(mock, maxun):
+    stored = {
+        "runId": "a", "status": "success", "notices": [NOTICE],
+        "serializableOutput": {"scrape": {"rawHtml": [{"content": "<html/>"}], "markdown": [{"content": "m"}]}},
+    }
+    legacy = {"runId": "b", "status": "success", "serializableOutput": {"_notices": [NOTICE]}}
+    plain = {"runId": "c", "status": "success", "serializableOutput": {}}
+    mock.get("robots/r1").respond(json={"data": robot_record()})
+    mock.get("robots/r1/runs").respond(json={"data": [stored, legacy, plain]})
+    robot = await maxun.robots.get("r1")
+    a, b, c = await robot.get_runs()
+    assert a.is_truncated and a.notices == [NOTICE] and "notices" not in a  # summary dict unchanged
+    assert a.result.raw_html == "<html/>" and a.result.markdown == "m"
+    assert a.result.is_truncated and a.result.notices == [NOTICE]
+    assert b.is_truncated and b.result.notices == [NOTICE]
+    assert c.is_truncated is False and c.notices == [] and c.result.notices == []
+    assert "isTruncated" not in c.result and c.result.raw_html is None
+
+
+def test_page_option_types_exported():
+    import maxun
+    for name in ("PageOptions", "ScrapePageOptions", "Cookie", "ExtractionNotice"):
+        assert name in maxun.__all__ and hasattr(maxun, name)
+    assert issubclass(ScrapePageOptions, PageOptions)
