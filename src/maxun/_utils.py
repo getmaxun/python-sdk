@@ -28,17 +28,25 @@ def to_camel(key: str) -> str:
     return head + "".join(part[:1].upper() + part[1:] for part in rest)
 
 
-def to_payload(value: Any, drop_none: bool = True) -> Any:
+# Dicts under these keys hold user-chosen names (HTTP header names), which are
+# sent exactly as written instead of being camelCased.
+_VERBATIM_KEYS = ("headers",)
+
+
+def to_payload(value: Any, drop_none: bool = True, _verbatim: bool = False) -> Any:
     """Turn a config dataclass or dict (snake_case or camelCase keys) into a
-    camelCase JSON-ready dict, recursively. ``None`` values are dropped."""
+    camelCase JSON-ready dict, recursively. ``None`` values are dropped. The
+    keys of a ``headers`` dict are left as they are."""
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         value = {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
     if isinstance(value, Mapping):
-        return {
-            to_camel(str(k)): to_payload(v, drop_none)
-            for k, v in value.items()
-            if not (drop_none and v is None)
-        }
+        out = {}
+        for k, v in value.items():
+            if drop_none and v is None:
+                continue
+            key = str(k) if _verbatim else to_camel(str(k))
+            out[key] = to_payload(v, drop_none, _verbatim=not _verbatim and key in _VERBATIM_KEYS)
+        return out
     if isinstance(value, (list, tuple)):
         return [to_payload(v, drop_none) for v in value]
     return value

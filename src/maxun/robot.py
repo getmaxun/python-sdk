@@ -2,9 +2,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
 from ._monitoring import compare_crawl, crawl_diff, crawl_pages, previous_successful_run
+from ._page_options import build_page_options
 from ._utils import warn
 from .client import Client
-from .types import Format, MaxunError, TimeUnit, WebhookEvent
+from .types import ExtractionNotice, Format, MaxunError, ScrapePageOptions, TimeUnit, WebhookEvent
 
 
 def _clean_time(value: str) -> str:
@@ -56,6 +57,18 @@ def _first_content(value: Any) -> Optional[str]:
     return None
 
 
+def _run_notices(raw: dict) -> List[ExtractionNotice]:
+    """Notices are a run field; older records keep them in the output."""
+    notices = raw.get("notices")
+    if not isinstance(notices, list):
+        notices = (raw.get("serializableOutput") or {}).get("_notices")
+    return [n for n in notices if isinstance(n, dict)] if isinstance(notices, list) else []
+
+
+def _is_truncated(raw: dict, notices: List[ExtractionNotice]) -> bool:
+    return bool(raw.get("isTruncated")) or any(n.get("truncated") is True for n in notices)
+
+
 def result_from_run(raw: dict, monitored: Optional[bool] = None) -> "RunResult":
     """Build a RunResult from a stored run, the same way the server builds the
     result of ``robot.run()``."""
@@ -93,15 +106,19 @@ def result_from_run(raw: dict, monitored: Optional[bool] = None) -> "RunResult":
         "text": content("text"),
         "markdown": content("markdown"),
         "html": content("html"),
+        "rawHtml": content("rawHtml"),
         "summary": content("summary"),
         "promptResult": _first_content(output.get("promptResult")),
         "links": [link["url"] if isinstance(link, dict) and "url" in link else link for link in links],
         "documentData": (output.get("scrapeDoc") or {}).get("data"),
     }
+    notices = _run_notices(raw)
     return RunResult(
         {
             "runId": raw.get("runId"),
             "status": raw.get("status"),
+            "isTruncated": _is_truncated(raw, notices),
+            "notices": notices,
             "hasChanges": bool(raw.get("hasChanges")),
             "changedFormats": (output.get("_comparison") or {}).get("changedFormats") or [],
             "data": data,
@@ -186,6 +203,17 @@ class Run(dict):
         return bool(self._raw.get("hasChanges"))
 
     @property
+    def is_truncated(self) -> bool:
+        """True if an extraction step stopped before the source was exhausted
+        (for a reason other than your own limit). See :attr:`notices`."""
+        return _is_truncated(self._raw, _run_notices(self._raw))
+
+    @property
+    def notices(self) -> List[ExtractionNotice]:
+        """Why each extraction step stopped (``[]`` if the server reported nothing)."""
+        return _run_notices(self._raw)
+
+    @property
     def result(self) -> "RunResult":
         """The run's output, in the same shape ``robot.run()`` returns."""
         return result_from_run(self._raw, self._monitored)
@@ -207,6 +235,7 @@ _RESULT_FIELDS = (
     ("text", "text"),
     ("markdown", "markdown"),
     ("html", "html"),
+    ("rawHtml", "rawHtml"),
     ("summary", "summary"),
     ("links", "links"),
     ("textData", "textData"),
@@ -230,6 +259,10 @@ def _result_fields(raw: dict, monitored: Optional[bool]) -> Dict[str, Any]:
             out[key] = data[source]
     if raw.get("screenshots"):
         out["screenshots"] = raw["screenshots"]
+    notices = _run_notices(raw)
+    if notices or raw.get("isTruncated"):
+        out["isTruncated"] = _is_truncated(raw, notices)
+        out["notices"] = notices
     if monitored is None:
         monitored = bool(raw.get("hasChanges") or raw.get("changedFormats") or raw.get("changedPages"))
     if monitored:
@@ -252,7 +285,7 @@ class RunResult(dict):
     run didn't produce is ``None`` or empty):
 
     - ``run_id``, ``status``
-    - ``markdown``, ``html``, ``text``, ``summary``, ``links`` - page content
+    - ``markdown``, ``html``, ``raw_html``, ``text``, ``summary``, ``links`` - page content
     - ``text_data`` - fields captured with ``capture_text`` (dict)
     - ``list_data`` - items captured with ``capture_list`` or prompt extraction (list)
     - ``crawl_data`` - one entry per crawled page (list)
@@ -261,6 +294,9 @@ class RunResult(dict):
     - ``document_data`` - data pulled from a file by a document-extract robot
     - ``screenshots`` - screenshots taken during the run
     - ``has_changes``, ``changed_formats``, ``changed_pages`` - monitoring results
+    - ``is_truncated``, ``notices`` - whether (and why) an extraction step
+      stopped early; ``isTruncated`` and ``notices`` are in the dict only when
+      the server reported a notice
 
     Code written for 0.0.x, like ``result["data"]["listData"]``, still works.
     """
@@ -302,6 +338,11 @@ class RunResult(dict):
     @property
     def html(self) -> Optional[str]:
         return self.data.get("html")
+
+    @property
+    def raw_html(self) -> Optional[str]:
+        """The page's full HTML without any cleaning (the ``rawHtml`` format)."""
+        return self.data.get("rawHtml")
 
     @property
     def text(self) -> Optional[str]:
@@ -354,6 +395,19 @@ class RunResult(dict):
     @property
     def changed_pages(self) -> Dict[str, List[str]]:
         return self._raw.get("changedPages") or {"added": [], "removed": [], "changed": []}
+
+    @property
+    def is_truncated(self) -> bool:
+        """True if an extraction step stopped before the source was exhausted
+        for a reason other than your own limit (e.g. a time limit)."""
+        return _is_truncated(self._raw, self.notices)
+
+    @property
+    def notices(self) -> List[ExtractionNotice]:
+        """Why each extraction step stopped, e.g. ``{"action": "crawl",
+        "stopReason": "time_limit", "truncated": True, "itemsCollected": 12}``.
+        ``[]`` if the server reported nothing."""
+        return _run_notices(self._raw)
 
 
 class Robot(dict):
@@ -678,6 +732,19 @@ class Robot(dict):
     async def update(self, updates: dict) -> None:
         """Send a raw update (``{"meta": {...}}``, ``{"workflow": [...]}``...)."""
         self.robot_data = await self.client.update_robot(self.id, updates)
+
+    async def set_page_options(
+        self, page_options: Optional[Union[ScrapePageOptions, Dict[str, Any]]] = None
+    ) -> None:
+        """Change how a scrape robot loads and cleans its page (a
+        :class:`ScrapePageOptions` or dict). ``None`` or ``{}`` clears them."""
+        if self.type != "scrape":
+            raise ValueError(
+                f"Page options can only be changed on scrape robots, not {self.type} robots. "
+                "Crawl and search robots take page_options when they are created."
+            )
+        options = build_page_options(page_options, allow_mobile=True)
+        await self.update({"meta": {"scrapeOptions": options}})
 
     async def rename(self, name: str) -> None:
         await self.update({"meta": {"name": name}})
