@@ -93,6 +93,65 @@ with MaxunSync(api_key="your-api-key") as maxun:
 ```
 The examples in these docs use `await`, so they need to run inside an `async` function like the one at the top of this page. With `MaxunSync`, drop the `await`.
 
+## Page options
+
+`maxun.scrape`, `maxun.crawl` and `maxun.search` take `page_options` to control how each page is loaded and cleaned. Pass a `PageOptions` (crawl and search) or `ScrapePageOptions` (scrape), or a plain dict with snake_case or camelCase keys. Anything you leave out keeps Maxun's default behaviour.
+
+```python
+from maxun import Cookie, PageOptions, ScrapePageOptions
+
+robot = await maxun.scrape(
+    "Pricing (mobile)", "https://example.com/pricing",
+    formats=["markdown", "rawHtml"],
+    page_options=ScrapePageOptions(
+        wait_for_selector=".price", wait_for=1000, exclude_tags=["nav", "footer"],
+        headers={"Accept-Language": "en-US"}, cookies=[Cookie("consent", "yes")],
+        mobile=True, block_ads=True,
+    ),
+)
+await robot.set_page_options({"only_main_content": False})   # change later; None clears
+
+robot = await maxun.crawl("Docs", "https://docs.example.com", limit=20,
+                          page_options=PageOptions(include_tags=["article"], timeout=20000))
+```
+
+| Option | Meaning | Limits |
+|---|---|---|
+| `only_main_content` | Keep only the main content (default `True`) | |
+| `wait_for` | Extra milliseconds to wait once the page is ready | 0 to 60000 |
+| `wait_for_selector` | CSS selector to wait for | up to 500 characters |
+| `timeout` | Navigation timeout in milliseconds (default 30000) | 1000 to 120000 |
+| `include_tags` / `exclude_tags` | CSS selectors to keep only / remove before `html` and `markdown` are built | up to 50 each, 500 characters each |
+| `headers` | Extra HTTP headers, sent exactly as written | up to 50, values up to 4096 characters; not `Host`, `Content-Length` or `Cookie` |
+| `cookies` | `Cookie(name, value, domain=None, path=None)` objects or dicts; `domain` defaults to the page's host | up to 100 |
+| `block_ads` | Block requests to common ad and tracker hosts | |
+| `mobile` | Phone viewport and user agent (scrape only) | |
+
+The SDK checks these before sending anything: a wrong type raises `TypeError`, a value out of range or an unknown option raises `ValueError`. For search robots, page options only apply with `mode="scrape"`.
+
+The `rawHtml` format returns the page's full HTML with no cleaning, as `result.raw_html` (scrape) or `page["rawHtml"]` (each crawl or search page).
+
+## Search country and language
+
+```python
+robot = await maxun.search("German AI news", "KI Nachrichten", country="de", lang="de", time_range="week")
+```
+
+`country` is a two-letter ISO 3166-1 code (`"us"`, `"de"`, `"gb"`) and `lang` a two-letter ISO 639-1 code (`"en"`, `"de"`).
+
+## Truncated runs
+
+Every result has `is_truncated` and `notices`. `is_truncated` is `True` when a list, crawl or search step stopped before the source ran out for a reason other than your own limit (for example a time limit). `notices` says why each step stopped:
+
+```python
+result = await robot.run()
+if result.is_truncated:
+    for notice in result.notices:
+        print(notice["action"], notice["stopReason"], notice["itemsCollected"])
+```
+
+They default to `False` and `[]`, and also work on stored runs (`run.is_truncated`, `run.notices`).
+
 ## Errors
 
 Every API error is a `MaxunError` with `.status_code` and `.details`. More specific errors:
