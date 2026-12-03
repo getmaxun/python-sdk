@@ -1,12 +1,14 @@
+import dataclasses
 from typing import Any, Dict, List, Optional, Union
 
 from ._naming import check_name, check_no_extra, check_url
+from ._page_options import build_page_options, pop_page_options
 from ._resource import Resource
 from ._utils import to_payload
 from .llm_options import build_llm_payload
 from .robot import Robot
 from .scrape import check_formats
-from .types import CrawlConfig, CrawlMode, Format, LLMProvider
+from .types import CrawlConfig, CrawlMode, Format, LLMProvider, PageOptions
 
 
 class Crawl(Resource):
@@ -25,6 +27,7 @@ class Crawl(Resource):
         llm_api_key: Optional[str] = None,
         llm_base_url: Optional[str] = None,
         monitor: Optional[bool] = None,
+        page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
     ) -> Robot:
         """Create a crawl robot. Run it with ``await robot.run()`` and read
         ``result.crawl_data`` (one entry per page).
@@ -34,15 +37,28 @@ class Crawl(Resource):
         :param formats: What to capture from each page. Defaults to ["markdown"].
         :param llm_*: Self-hosted Maxun only, needed for the ``summary`` format.
         :param monitor: Compare every run with the previous one.
+        :param page_options: A :class:`PageOptions` or dict applied to every
+            crawled page. Overrides ``crawl_config.page_options``.
         """
         if not url:
             raise ValueError("url is required")
 
         config = crawl_config if crawl_config is not None else CrawlConfig()
         if isinstance(config, dict):
+            config = dict(config)
+            config_page_options = pop_page_options(config)
             # Fill in the same defaults as CrawlConfig so a partial dict still crawls.
             config = {**to_payload(CrawlConfig()), **to_payload(config)}
+        else:
+            config_page_options = getattr(config, "page_options", None)
+            if dataclasses.is_dataclass(config):
+                config = dataclasses.replace(config, page_options=None)
         payload = to_payload(config)
+        scrape_options = build_page_options(
+            page_options if page_options is not None else config_page_options, allow_mobile=False
+        )
+        if scrape_options:
+            payload["scrapeOptions"] = scrape_options
 
         robot_data = await self.client.create_crawl_robot(
             url,
@@ -74,6 +90,7 @@ class Crawl(Resource):
         llm_model: Optional[str] = None,
         llm_api_key: Optional[str] = None,
         llm_base_url: Optional[str] = None,
+        page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
     ) -> Robot:
         """Create a crawl robot::
 
@@ -89,6 +106,8 @@ class Crawl(Resource):
         :param formats: What to capture from each page. Defaults to ["markdown"].
         :param monitor: Compare every run with the previous one.
         :param llm_*: Self-hosted Maxun only, needed for the ``summary`` format.
+        :param page_options: A :class:`PageOptions` or dict applied to every page,
+            e.g. ``{"exclude_tags": ["nav"], "block_ads": True}``.
         """
         call = "maxun.crawl(name, url, ...)"
         check_no_extra(args, call)
@@ -98,7 +117,7 @@ class Crawl(Resource):
         config = CrawlConfig(
             mode=mode, limit=limit, max_depth=max_depth, include_paths=include_paths,
             exclude_paths=exclude_paths, use_sitemap=use_sitemap, follow_links=follow_links,
-            respect_robots=respect_robots,
+            respect_robots=respect_robots, page_options=page_options,
         )
         return await self.create(
             name, url, config, formats=formats, llm_provider=llm_provider, llm_model=llm_model,
