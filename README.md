@@ -77,6 +77,14 @@ Each call takes the **robot name** first, then **what to work on** (a URL, a sea
 | `maxun.documents.parse(name, file)` | Converts a document to Markdown, HTML, links or a summary | `result.markdown`, ... |
 | `maxun.robots` | Lists, finds and deletes robots of any type | |
 
+`file` can be a path, bytes (pass `file_name=`) or a public `http(s)://` URL, which Maxun downloads for you. A document robot can also run on a different document for one run, or have its stored document replaced:
+
+```python
+robot = await maxun.documents.extract("Invoice", "https://example.com/invoice.pdf", "Total and due date")
+await robot.run(document_url="https://example.com/another-invoice.pdf")  # this run only
+await robot.replace_document("new-invoice.pdf")  # or bytes, or an http(s) URL
+```
+
 The name is required. It is how the robot appears in the Maxun dashboard.
 
 ## Without `async`

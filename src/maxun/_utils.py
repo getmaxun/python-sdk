@@ -3,7 +3,7 @@
 import dataclasses
 import os
 import warnings
-from typing import Any, Dict, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 _DOCUMENT_MIME_TYPES = {
     ".pdf": "application/pdf",
@@ -66,6 +66,18 @@ def get_field(source: Any, *names: str, default: Any = None) -> Any:
 def document_content_type(file_name: str) -> str:
     ext = os.path.splitext(file_name or "")[1].lower()
     return _DOCUMENT_MIME_TYPES.get(ext, "application/pdf")
+
+
+def is_document_url(file: Any) -> bool:
+    """True when ``file`` is a public http(s) URL rather than a local path."""
+    return isinstance(file, str) and file.strip().lower().startswith(("http://", "https://"))
+
+
+def document_form_parts(file: Union[str, "os.PathLike[str]", bytes], file_name: Optional[str]) -> List[Any]:
+    """Multipart parts for a document: a URL as ``documentUrl``, anything else uploaded as ``file``."""
+    if is_document_url(file):
+        return [("documentUrl", (None, str(file).strip()))]
+    return [("file", load_document(file, file_name))]
 
 
 def load_document(file: Union[str, "os.PathLike[str]", bytes], file_name: Optional[str]) -> Tuple[str, bytes, str]:

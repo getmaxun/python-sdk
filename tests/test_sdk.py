@@ -213,6 +213,38 @@ async def test_document_unsupported_type(maxun):
         await maxun.documents.parse("P", b"x", file_name="a.txt")
 
 
+async def test_document_create_from_url(mock, maxun):
+    route = mock.post("robots/document").respond(201, json={"data": robot_record(type_="doc-extract")})
+    await maxun.documents.extract("D", "https://example.com/invoice.pdf", "totals")
+    content = route.calls[-1].request.content.decode()
+    assert 'name="documentUrl"' in content and "https://example.com/invoice.pdf" in content
+    assert 'name="file"' not in content
+    route = mock.post("robots/document-parse").respond(201, json={"data": robot_record(type_="doc-parse")})
+    await maxun.documents.parse("P", "http://example.com/r.docx", formats=["markdown"])
+    content = route.calls[-1].request.content.decode()
+    assert 'name="documentUrl"' in content and 'name="file"' not in content
+
+
+async def test_document_run_with_url(mock, maxun):
+    mock.get("robots/d1").respond(json={"data": robot_record("d1", type_="doc-parse")})
+    route = mock.post("robots/d1/execute").respond(json={"data": RUN_RESULT})
+    await (await maxun.robots.get("d1")).run(document_url="https://example.com/b.pdf")
+    assert body(route)["documentUrl"] == "https://example.com/b.pdf"
+
+
+async def test_document_replace(mock, maxun):
+    mock.get("robots/d1").respond(json={"data": robot_record("d1", type_="doc-extract")})
+    route = mock.put("robots/d1/document").respond(json={"message": "ok", "documentFileName": "new.pdf"})
+    robot = await maxun.robots.get("d1")
+    res = await robot.replace_document(b"bytes", file_name="new.pdf")
+    assert res["documentFileName"] == "new.pdf"
+    content = route.calls[-1].request.content.decode()
+    assert 'name="file"; filename="new.pdf"' in content and "documentUrl" not in content
+    await robot.replace_document("https://example.com/new.pdf")
+    content = route.calls[-1].request.content.decode()
+    assert 'name="documentUrl"' in content and 'name="file"' not in content
+
+
 async def test_document_error_is_maxun_error(mock, maxun):
     mock.post("robots/document").respond(409, json={"error": "A robot named \"D\" already exists."})
     with pytest.raises(ConflictError):

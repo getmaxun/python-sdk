@@ -143,7 +143,8 @@ class ExecutionOptions:
 
     ``formats`` overrides the robot's output formats for this run only.
     ``smart_queries`` asks the LLM a question about the scraped page for this
-    run only (scrape robots). ``timeout`` is in seconds; ``None`` waits until
+    run only (scrape robots). ``document_url`` runs a document robot on another
+    document for this run only. ``timeout`` is in seconds; ``None`` waits until
     the run finishes.
     """
 
@@ -155,6 +156,8 @@ class ExecutionOptions:
     wait_for_completion: Optional[bool] = None
     formats: Optional[List[Format]] = None
     smart_queries: Optional[str] = None
+    #: Document robots only: run on this public http(s) URL instead of the stored document.
+    document_url: Optional[str] = None
 
 
 # ======================

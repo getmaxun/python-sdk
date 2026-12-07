@@ -29,8 +29,9 @@ class Documents(Resource):
     ) -> Robot:
         """Create a robot that pulls the data described by ``prompt`` out of a file.
 
-        :param file: A path, or the file's bytes (then pass ``file_name`` so the
-            type can be detected, e.g. ``"invoice.pdf"``).
+        :param file: A path, the file's bytes (then pass ``file_name`` so the
+            type can be detected, e.g. ``"invoice.pdf"``), or a public http(s)
+            URL that the server downloads.
         :param name: Robot name, as shown in Maxun.
         :param llm_*: Self-hosted Maxun only (required there). Leave unset on Maxun Cloud.
         """
@@ -57,6 +58,7 @@ class Documents(Resource):
     ) -> Robot:
         """Create a robot that converts a file to markdown, html, links and/or a summary.
 
+        :param file: A path, bytes or a public http(s) URL.
         :param formats: Any of markdown, html, links, summary. Defaults to all four.
         :param llm_*: Self-hosted Maxun only, needed for ``summary``.
         """

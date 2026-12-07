@@ -489,18 +489,31 @@ class Robot(dict):
 
     # ---------- running ----------
 
+    async def replace_document(self, file: Union[str, bytes], *, file_name: Optional[str] = None) -> dict:
+        """Replace this document robot's stored document (doc-extract / doc-parse only).
+
+        :param file: A path, bytes (then pass ``file_name``) or a public http(s) URL.
+        :returns: The server's response, e.g. ``{"message": ..., "documentFileName": ...}``.
+        """
+        if self.type and self.type not in ("doc-extract", "doc-parse"):
+            raise ValueError(f'replace_document() only works on document robots, not "{self.type}" robots.')
+        return await self.client.replace_document(self.id, file, file_name=file_name)
+
     async def run(
         self,
         options: Optional[Dict[str, Any]] = None,
         *,
         formats: Optional[List[Format]] = None,
         smart_queries: Optional[str] = None,
+        document_url: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> RunResult:
         """Run the robot and wait for it to finish.
 
         :param formats: Output formats for this run only (defaults to the robot's).
         :param smart_queries: A question for the LLM about the page, this run only.
+        :param document_url: Document robots: run on this public http(s) URL
+            instead of the stored document, this run only.
         :param timeout: Seconds to wait. By default waits until the run finishes.
         :raises RunFailedError: if the run fails or is aborted.
         """
@@ -510,7 +523,8 @@ class Robot(dict):
                 merged.update(options)
             else:
                 merged.update({k: getattr(options, k) for k in vars(options)})
-        for key, value in (("formats", formats), ("smart_queries", smart_queries), ("timeout", timeout)):
+        for key, value in (("formats", formats), ("smart_queries", smart_queries), ("document_url", document_url),
+                           ("timeout", timeout)):
             if value is not None:
                 merged[key] = value
         raw = dict(await self.client.execute_robot(self.id, merged))

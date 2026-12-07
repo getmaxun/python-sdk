@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import httpx
 
-from ._utils import get_field, load_document, to_payload, warn
+from ._utils import document_form_parts, get_field, to_payload, warn
 from .llm_options import build_llm_payload
 from .types import (
     WEBHOOK_EVENTS,
@@ -285,6 +285,9 @@ class Client:
         prompt = get_field(options, "smart_queries", "smartQueries", "prompt_instructions", "promptInstructions")
         if prompt:
             body["promptInstructions"] = str(prompt).strip()
+        document_url = get_field(options, "document_url", "documentUrl")
+        if document_url:
+            body["documentUrl"] = str(document_url).strip()
 
         timeout = get_field(options, "timeout")
         # Runs can legitimately take a long time (the server waits up to 3 hours),
@@ -388,16 +391,17 @@ class Client:
         file_name: Optional[str] = None,
     ) -> dict:
         """Create a document-extraction robot. Returns the raw response body
-        (``{"data": robot, "extractionSchema": ...}``)."""
+        (``{"data": robot, "extractionSchema": ...}``).
+
+        ``file`` is a path, bytes, or a public http(s) URL (sent as ``documentUrl``)."""
         if not prompt or not prompt.strip():
             raise ValueError("prompt is required")
-        name, data, content_type = load_document(file, file_name)
         form = {"prompt": prompt.strip()}
         if robot_name:
             form["robotName"] = robot_name
         form.update(build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url))
         body = await self._request(
-            "POST", "robots/document", files={"file": (name, data, content_type)}, data=form, timeout=300
+            "POST", "robots/document", files=document_form_parts(file, file_name), data=form, timeout=300
         )
         if not body.get("data"):
             raise MaxunError("Failed to create document robot", details=body)
@@ -423,14 +427,26 @@ class Client:
                 f"Invalid document formats: {', '.join(map(str, invalid))}. "
                 f"Use any of: {', '.join(DOCUMENT_PARSE_FORMATS)}."
             )
-        name, data, content_type = load_document(file, file_name)
         form: Dict[str, Any] = {}
         if robot_name:
             form["robotName"] = robot_name
         form.update(build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url))
-        files: List[Any] = [("file", (name, data, content_type))]
+        files: List[Any] = document_form_parts(file, file_name)
         files.extend(("outputFormats[]", (None, fmt)) for fmt in formats)
         body = await self._request("POST", "robots/document-parse", files=files, data=form, timeout=300)
         if not body.get("data"):
             raise MaxunError("Failed to create document-parse robot", details=body)
         return body
+
+    async def replace_document(
+        self,
+        robot_id: str,
+        file: Union[str, bytes],
+        file_name: Optional[str] = None,
+    ) -> dict:
+        """Replace the stored document of a doc-extract or doc-parse robot.
+        ``file`` is a path, bytes or a public http(s) URL. Returns the raw
+        response body (``{"message": ..., "documentFileName": ...}``)."""
+        return await self._request(
+            "PUT", f"robots/{robot_id}/document", files=document_form_parts(file, file_name), timeout=300
+        )
