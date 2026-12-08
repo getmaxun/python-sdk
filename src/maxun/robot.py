@@ -65,6 +65,28 @@ def _run_notices(raw: dict) -> List[ExtractionNotice]:
     return [n for n in notices if isinstance(n, dict)] if isinstance(notices, list) else []
 
 
+def _run_error(raw: dict) -> Optional[Dict[str, Any]]:
+    """The run's error as ``{"code", "message"}``. The SDK routes send it as
+    ``error``; the v1 API sends ``error`` (the message) plus ``errorCode``; the
+    stored run keeps it in ``serializableOutput._error``."""
+    error = raw.get("error")
+    if isinstance(error, dict) and error.get("code"):
+        return {"code": error["code"], "message": str(error.get("message") or "")}
+    stored = (raw.get("serializableOutput") or {}).get("_error")
+    if isinstance(stored, dict) and stored.get("code"):
+        return {"code": stored["code"], "message": str(stored.get("message") or "")}
+    if raw.get("errorCode"):
+        return {"code": raw["errorCode"], "message": error if isinstance(error, str) else ""}
+    return None
+
+
+def _page_metadata(value: Any) -> Optional[Dict[str, Any]]:
+    """Scrape output stores page metadata as a one-item list."""
+    if isinstance(value, list):
+        value = value[0] if value else None
+    return value if isinstance(value, dict) and value else None
+
+
 def _is_truncated(raw: dict, notices: List[ExtractionNotice]) -> bool:
     return bool(raw.get("isTruncated")) or any(n.get("truncated") is True for n in notices)
 
@@ -112,9 +134,14 @@ def result_from_run(raw: dict, monitored: Optional[bool] = None) -> "RunResult":
         "links": [link["url"] if isinstance(link, dict) and "url" in link else link for link in links],
         "documentData": (output.get("scrapeDoc") or {}).get("data"),
     }
+    metadata = _page_metadata(scrape.get("metadata") or output.get("metadata"))
+    if metadata:
+        data["metadata"] = metadata
     notices = _run_notices(raw)
+    run_error = _run_error(raw)
     return RunResult(
         {
+            **({"error": run_error} if run_error else {}),
             "runId": raw.get("runId"),
             "status": raw.get("status"),
             "isTruncated": _is_truncated(raw, notices),
@@ -214,6 +241,19 @@ class Run(dict):
         return _run_notices(self._raw)
 
     @property
+    def error(self) -> Optional[Dict[str, Any]]:
+        """Failed or cancelled runs: ``{"code": ..., "message": ...}``; ``None`` otherwise."""
+        return _run_error(self._raw)
+
+    @property
+    def error_code(self) -> Optional[str]:
+        """Failed or cancelled runs: ``"blocked"``, ``"captcha"``, ``"timeout"``,
+        ``"dns"``, ``"navigation"``, ``"http_error"``, ``"credits"``,
+        ``"aborted"`` or ``"internal"``; ``None`` otherwise."""
+        error = _run_error(self._raw)
+        return error["code"] if error else None
+
+    @property
     def result(self) -> "RunResult":
         """The run's output, in the same shape ``robot.run()`` returns."""
         return result_from_run(self._raw, self._monitored)
@@ -259,6 +299,12 @@ def _result_fields(raw: dict, monitored: Optional[bool]) -> Dict[str, Any]:
             out[key] = data[source]
     if raw.get("screenshots"):
         out["screenshots"] = raw["screenshots"]
+    metadata = _page_metadata(data.get("metadata"))
+    if metadata:
+        out["metadata"] = metadata
+    run_error = _run_error(raw)
+    if run_error:
+        out["error"] = run_error
     notices = _run_notices(raw)
     if notices or raw.get("isTruncated"):
         out["isTruncated"] = _is_truncated(raw, notices)
@@ -297,6 +343,10 @@ class RunResult(dict):
     - ``is_truncated``, ``notices`` - whether (and why) an extraction step
       stopped early; ``isTruncated`` and ``notices`` are in the dict only when
       the server reported a notice
+    - ``metadata`` - scrape robots: the page's ``statusCode``, ``finalUrl``,
+      ``title``, ``description`` and ``language`` (crawl pages and scraped
+      search results carry the same dict as ``page["metadata"]``)
+    - ``error``, ``error_code`` - why a stored run failed (``None`` otherwise)
 
     Code written for 0.0.x, like ``result["data"]["listData"]``, still works.
     """
@@ -408,6 +458,23 @@ class RunResult(dict):
         "stopReason": "time_limit", "truncated": True, "itemsCollected": 12}``.
         ``[]`` if the server reported nothing."""
         return _run_notices(self._raw)
+
+    @property
+    def metadata(self) -> Optional[Dict[str, Any]]:
+        """Scrape robots: what the browser saw when it loaded the page,
+        ``{"statusCode", "finalUrl", "title", "description", "language"}``."""
+        return _page_metadata(self.data.get("metadata"))
+
+    @property
+    def error(self) -> Optional[Dict[str, Any]]:
+        """Failed or cancelled runs: ``{"code": ..., "message": ...}``; ``None`` otherwise."""
+        return _run_error(self._raw)
+
+    @property
+    def error_code(self) -> Optional[str]:
+        """Failed or cancelled runs: the error code (see :class:`RunFailedError`)."""
+        error = _run_error(self._raw)
+        return error["code"] if error else None
 
 
 class Robot(dict):

@@ -147,6 +147,46 @@ robot = await maxun.search("German AI news", "KI Nachrichten", country="de", lan
 
 `country` is a two-letter ISO 3166-1 code (`"us"`, `"de"`, `"gb"`) and `lang` a two-letter ISO 639-1 code (`"en"`, `"de"`).
 
+## Crawl and search options
+
+```python
+robot = await maxun.crawl(
+    "Docs", "https://docs.example.com", limit=100,
+    allow_external_links=False,     # also follow links to other domains (default False)
+    ignore_query_parameters=True,   # /a?x=1 and /a?x=2 count as one page (default False)
+    concurrency=5,                  # pages loaded in parallel, 1-10 (default 3)
+)
+robot = await maxun.search("AI news", "AI model releases", mode="scrape", concurrency=5)
+```
+
+`concurrency` must be a whole number of at least 1 (otherwise `ValueError`). Runs use at most your plan's limit (None 1, Trial 2, Pay as you go 3, Starter 3, Growth 5, Pro 8, Elite 10): a higher value is lowered, not rejected. For search it only applies with `mode="scrape"`. External links are still bounded by `limit`, `max_depth` and robots.txt.
+
+## Page metadata
+
+Scrape results have `result.metadata`, and every crawl page and scraped search result has `page["metadata"]`, with what the browser saw: `{"statusCode", "finalUrl", "title", "description", "language"}` (all but `finalUrl` may be `None`). A page that answers with HTTP 400 or higher keeps whatever content it returned and adds a notice with `stopReason` `"http_error"`.
+
+```python
+result = await robot.run()
+for page in result.crawl_data:
+    print(page["metadata"]["finalUrl"], page["metadata"]["statusCode"])
+```
+
+## JSON Schema extraction
+
+Give prompt and document extraction a JSON Schema (a dict) to get data in exactly that shape, keys kept as written, instead of a schema inferred from the prompt. Every run's output is checked against it.
+
+```python
+schema = {
+    "type": "object",
+    "properties": {"name": {"type": "string"}, "unit_price": {"type": "number"}},
+    "required": ["name", "unit_price"],
+}
+robot = await maxun.extract("Products", "https://example.com/shop", prompt="All products", schema=schema)
+robot = await maxun.documents.extract("Invoice", "invoice.pdf", "Totals", schema=schema)  # root must be an object
+```
+
+The server accepts a draft-07 subset: `type`, `properties`, `items`, `required`, `enum`, `description`, `title`, `format`, `additionalProperties` (boolean) and `$schema`. `$ref`, `oneOf`/`anyOf`/`allOf` and conditionals are rejected with a `ValidationError`, as are schemas over 32 KB, deeper than 6 levels or with more than 200 properties.
+
 ## Truncated runs
 
 Every result has `is_truncated` and `notices`. `is_truncated` is `True` when a list, crawl or search step stopped before the source ran out for a reason other than your own limit (for example a time limit). `notices` says why each step stopped:
@@ -157,6 +197,8 @@ if result.is_truncated:
     for notice in result.notices:
         print(notice["action"], notice["stopReason"], notice["itemsCollected"])
 ```
+
+`stopReason` is one of `limit_reached`, `no_more_pages`, `max_iterations`, `time_limit`, `no_progress`, `error`, `page_limit_default_applied`, `http_error` (a page answered with HTTP 400 or higher) or `context_truncated` (the content was too long for the model, which saw a shortened copy).
 
 They default to `False` and `[]`, and also work on stored runs (`run.is_truncated`, `run.notices`).
 
@@ -170,7 +212,17 @@ Every API error is a `MaxunError` with `.status_code` and `.details`. More speci
 | `NotFoundError` | The robot or run does not exist |
 | `ConflictError` | A robot with that name already exists with different settings |
 | `ValidationError` | Maxun rejected the input |
-| `RunFailedError` | A run failed or was aborted |
+| `RunFailedError` | A run failed or was aborted; `.code` says why |
+
+A failed run has an error code: `blocked`, `captcha`, `timeout`, `dns`, `navigation`, `http_error`, `credits`, `aborted` or `internal`. `robot.run()` raises `RunFailedError` with `.code` and `.run` (`{"runId", "status", "error": {"code", "message"}}`); stored runs have `run.error` (`{"code", "message"}`) and `run.error_code`, as does `run.result`.
+
+```python
+try:
+    await robot.run()
+except RunFailedError as error:
+    if error.code == "timeout":
+        await robot.run()  # try again
+```
 
 ```python
 from maxun import ConflictError, MaxunError

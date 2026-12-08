@@ -5,6 +5,7 @@ classes) instead of calling this directly. Every method here maps to exactly one
 server endpoint, except the webhook helpers, which read the robot first.
 """
 
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
@@ -389,6 +390,7 @@ class Client:
         llm_api_key: Optional[str] = None,
         llm_base_url: Optional[str] = None,
         file_name: Optional[str] = None,
+        schema: Optional[Dict[str, Any]] = None,
     ) -> dict:
         """Create a document-extraction robot. Returns the raw response body
         (``{"data": robot, "extractionSchema": ...}``).
@@ -399,6 +401,9 @@ class Client:
         form = {"prompt": prompt.strip()}
         if robot_name:
             form["robotName"] = robot_name
+        if schema:
+            # Multipart fields are text, so the schema goes as JSON; the server parses it.
+            form["schema"] = json.dumps(schema)
         form.update(build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url))
         body = await self._request(
             "POST", "robots/document", files=document_form_parts(file, file_name), data=form, timeout=300

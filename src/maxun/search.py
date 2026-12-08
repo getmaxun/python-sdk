@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional, Union
 from ._naming import check_name, check_no_extra
 from ._page_options import build_page_options, pop_page_options
 from ._resource import Resource
-from ._utils import to_payload, warn
+from ._utils import check_concurrency, to_payload, warn
 from .llm_options import build_llm_payload
 from .robot import Robot
 from .scrape import check_formats
@@ -92,6 +92,9 @@ class Search(Resource):
         if scrape_options:
             payload["scrapeOptions"] = scrape_options
 
+        check_concurrency(payload.get("concurrency"))
+        if payload.get("concurrency") is not None and payload["mode"] == "discover":
+            warn('concurrency only applies in mode="scrape"; a discover search does not open the results.')
         if formats and payload["mode"] == "discover":
             warn('formats only apply in mode="scrape"; a discover search returns result links only. Pass mode="scrape" to scrape each result.')
         if scrape_options and payload["mode"] == "discover":
@@ -123,6 +126,7 @@ class Search(Resource):
         llm_api_key: Optional[str] = None,
         llm_base_url: Optional[str] = None,
         page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
+        concurrency: Optional[int] = None,
     ) -> Robot:
         """Create a search robot::
 
@@ -140,6 +144,10 @@ class Search(Resource):
         :param llm_*: Self-hosted Maxun only, needed for the ``summary`` format.
         :param page_options: A :class:`PageOptions` or dict applied to every
             scraped result (scrape mode only).
+        :param concurrency: Scrape mode: results scraped in parallel, 1-10
+            (server default 3). Runs use at most your plan's limit (None 1,
+            Trial 2, Pay as you go 3, Starter 3, Growth 5, Pro 8, Elite 10);
+            higher values are lowered, not rejected.
         """
         call = "maxun.search(name, query, ...)"
         check_no_extra(args, call)
@@ -148,6 +156,7 @@ class Search(Resource):
             raise ValueError("maxun.search(name, query, ...) needs a search query, e.g. maxun.search('AI news', 'AI model releases').")
         config = SearchConfig(
             query=query.strip(), mode=mode, limit=limit, time_range=time_range, country=country, lang=lang,
+            concurrency=check_concurrency(concurrency),
         )
         return await self.create(
             name, config, formats=formats, llm_provider=llm_provider, llm_model=llm_model,

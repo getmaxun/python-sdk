@@ -14,6 +14,7 @@ __all__ = [
     "SearchTimeRange", "PaginationType", "WebhookEvent",
     "Config", "ExtractFields", "Cookie", "PageOptions", "ScrapePageOptions",
     "ExtractionNotice", "ExtractionNoticeAction", "ExtractionStopReason",
+    "RunErrorCode", "RunError", "PageMetadata", "JsonSchema",
     "Workflow", "WorkflowFile", "RobotData", "Run", "ApiResponse",
     "ListLimitUpdate",
     "MaxunError", "AuthenticationError", "NotFoundError", "ConflictError",
@@ -52,7 +53,20 @@ ExtractionNoticeAction = Literal["scrapeList", "crawl", "search", "scrape"]
 ExtractionStopReason = Literal[
     "limit_reached", "no_more_pages", "max_iterations", "time_limit", "no_progress", "error",
     "page_limit_default_applied",
+    # The page answered with HTTP status 400 or higher; whatever it returned is kept.
+    "http_error",
+    # The content was too long for the model, which saw a shortened copy.
+    "context_truncated",
 ]
+RunErrorCode = Literal[
+    "blocked", "captcha", "timeout", "dns", "navigation", "http_error", "credits", "aborted", "internal",
+]
+
+# A JSON Schema (draft-07 subset) for LLM extraction, as a plain dict. The server
+# accepts type, properties, items, required, enum, description, title, format,
+# additionalProperties (boolean) and $schema; $ref, combinators and conditionals
+# are rejected. At most 32 KB, 6 levels deep and 200 properties.
+JsonSchema = Dict[str, Any]
 
 DEFAULT_BASE_URL = "https://app.maxun.dev/api/sdk/"
 WEBHOOK_EVENTS = ("run_completed", "run_failed")
@@ -229,6 +243,25 @@ class ExtractionNotice(TypedDict, total=False):
     detail: str
 
 
+class RunError(TypedDict):
+    """Why a run failed or was cancelled: ``{"code": "timeout", "message": "..."}``."""
+
+    code: RunErrorCode
+    message: str
+
+
+class PageMetadata(TypedDict):
+    """What the browser saw when it loaded a page. On scrape results
+    (``result.metadata``) and on every crawl page and scraped search result
+    (``page["metadata"]``)."""
+
+    statusCode: Optional[int]
+    finalUrl: str
+    title: Optional[str]
+    description: Optional[str]
+    language: Optional[str]
+
+
 # ======================
 # Extract
 # ======================
@@ -267,6 +300,10 @@ class CrawlConfig:
     ``"path"``. ``limit`` is the maximum number of pages; ``max_depth`` is how
     many links deep to follow. ``include_paths``/``exclude_paths`` are URL
     patterns. ``page_options`` (:class:`PageOptions`) applies to every page.
+    ``allow_external_links`` also follows links to other domains;
+    ``ignore_query_parameters`` treats URLs that differ only in their query
+    string as one page; ``concurrency`` is how many pages load in parallel
+    (1-10, server default 3, lowered to your plan's limit).
     """
 
     mode: CrawlMode = "domain"
@@ -278,6 +315,9 @@ class CrawlConfig:
     use_sitemap: bool = True
     follow_links: bool = True
     page_options: Optional[PageOptions] = None
+    allow_external_links: Optional[bool] = None
+    ignore_query_parameters: Optional[bool] = None
+    concurrency: Optional[int] = None
 
 
 @dataclass
@@ -301,6 +341,8 @@ class SearchConfig:
     ``country`` (ISO 3166-1 alpha-2, e.g. ``"us"``) and ``lang`` (ISO 639-1,
     e.g. ``"en"``) set the search region and language. ``page_options``
     (:class:`PageOptions`) applies to every scraped result in scrape mode.
+    ``concurrency`` (scrape mode) is how many results are scraped in parallel
+    (1-10, server default 3, lowered to your plan's limit).
     """
 
     query: str
@@ -312,6 +354,7 @@ class SearchConfig:
     country: Optional[str] = None
     lang: Optional[str] = None
     page_options: Optional[PageOptions] = None
+    concurrency: Optional[int] = None
 
 
 @dataclass
@@ -373,4 +416,19 @@ class ValidationError(MaxunError):
 
 
 class RunFailedError(MaxunError):
-    """The robot ran but the run failed or was aborted."""
+    """The robot ran but the run failed or was aborted.
+
+    ``code`` says why (``"blocked"``, ``"captcha"``, ``"timeout"``, ``"dns"``,
+    ``"navigation"``, ``"http_error"``, ``"credits"``, ``"aborted"`` or
+    ``"internal"``) when the server classified it; ``run`` is the ended run,
+    ``{"runId", "status", "error": {"code", "message"}}``, when it was returned.
+    """
+
+    def __init__(self, message: str, status_code: Optional[int] = None, details: Any = None):
+        super().__init__(message, status_code=status_code, details=details)
+        run = details.get("run") if isinstance(details, dict) else None
+        self.run: Optional[Dict[str, Any]] = run if isinstance(run, dict) else None
+        code = details.get("code") if isinstance(details, dict) else None
+        if not code and self.run and isinstance(self.run.get("error"), dict):
+            code = self.run["error"].get("code")
+        self.code: Optional[str] = code or None

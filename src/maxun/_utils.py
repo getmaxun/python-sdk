@@ -21,6 +21,29 @@ def warn(message: str) -> None:
     warnings.warn(message, UserWarning, stacklevel=3)
 
 
+def check_concurrency(value: Any, name: str = "concurrency") -> Optional[int]:
+    """Check ``concurrency``: a whole number of at least 1. The server lowers
+    values above 10 or above the plan's limit, so only clearly wrong values
+    are refused here."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a whole number of at least 1 (pages processed in parallel), e.g. 3.")
+    return value
+
+
+def check_schema(value: Any, name: str = "schema") -> Optional[Dict[str, Any]]:
+    """Check a user JSON Schema: it must be a dict. The server checks the keywords and limits."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise TypeError(
+            f"{name} must be a JSON Schema dict, e.g. "
+            "{'type': 'object', 'properties': {'price': {'type': 'number'}}}."
+        )
+    return dict(value)
+
+
 def to_camel(key: str) -> str:
     if "_" not in key:
         return key
