@@ -49,7 +49,7 @@ async def main():
             "KI Nachrichten",
             mode="scrape",
             limit=5,
-            country="de",
+            country="de",  # country and lang: Maxun Cloud only
             lang="de",
             page_options={"only_main_content": True, "block_ads": True},
         )

@@ -3,7 +3,7 @@
 import dataclasses
 import os
 import warnings
-from typing import Any, Dict, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 _DOCUMENT_MIME_TYPES = {
     ".pdf": "application/pdf",
@@ -19,6 +19,29 @@ _DOCUMENT_MIME_TYPES = {
 def warn(message: str) -> None:
     """Warn the caller about something that will not behave as they expect."""
     warnings.warn(message, UserWarning, stacklevel=3)
+
+
+def check_concurrency(value: Any, name: str = "concurrency") -> Optional[int]:
+    """Check ``concurrency``: a whole number of at least 1. The server lowers
+    values above 10 or above the plan's limit, so only clearly wrong values
+    are refused here."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a whole number of at least 1 (pages processed in parallel), e.g. 3.")
+    return value
+
+
+def check_schema(value: Any, name: str = "schema") -> Optional[Dict[str, Any]]:
+    """Check a user JSON Schema: it must be a dict. The server checks the keywords and limits."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise TypeError(
+            f"{name} must be a JSON Schema dict, e.g. "
+            "{'type': 'object', 'properties': {'price': {'type': 'number'}}}."
+        )
+    return dict(value)
 
 
 def to_camel(key: str) -> str:
@@ -66,6 +89,18 @@ def get_field(source: Any, *names: str, default: Any = None) -> Any:
 def document_content_type(file_name: str) -> str:
     ext = os.path.splitext(file_name or "")[1].lower()
     return _DOCUMENT_MIME_TYPES.get(ext, "application/pdf")
+
+
+def is_document_url(file: Any) -> bool:
+    """True when ``file`` is a public http(s) URL rather than a local path."""
+    return isinstance(file, str) and file.strip().lower().startswith(("http://", "https://"))
+
+
+def document_form_parts(file: Union[str, "os.PathLike[str]", bytes], file_name: Optional[str]) -> List[Any]:
+    """Multipart parts for a document: a URL as ``documentUrl``, anything else uploaded as ``file``."""
+    if is_document_url(file):
+        return [("documentUrl", (None, str(file).strip()))]
+    return [("file", load_document(file, file_name))]
 
 
 def load_document(file: Union[str, "os.PathLike[str]", bytes], file_name: Optional[str]) -> Tuple[str, bytes, str]:

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
-from ._monitoring import compare_crawl, crawl_diff, crawl_pages, previous_successful_run
+from ._monitoring import changed_pages_from, compare_crawl, crawl_diff, crawl_pages, previous_successful_run
 from ._page_options import build_page_options
 from ._utils import warn
 from .client import Client
@@ -65,6 +65,28 @@ def _run_notices(raw: dict) -> List[ExtractionNotice]:
     return [n for n in notices if isinstance(n, dict)] if isinstance(notices, list) else []
 
 
+def _run_error(raw: dict) -> Optional[Dict[str, Any]]:
+    """The run's error as ``{"code", "message"}``. The SDK routes send it as
+    ``error``; the v1 API sends ``error`` (the message) plus ``errorCode``; the
+    stored run keeps it in ``serializableOutput._error``."""
+    error = raw.get("error")
+    if isinstance(error, dict) and error.get("code"):
+        return {"code": error["code"], "message": str(error.get("message") or "")}
+    stored = (raw.get("serializableOutput") or {}).get("_error")
+    if isinstance(stored, dict) and stored.get("code"):
+        return {"code": stored["code"], "message": str(stored.get("message") or "")}
+    if raw.get("errorCode"):
+        return {"code": raw["errorCode"], "message": error if isinstance(error, str) else ""}
+    return None
+
+
+def _page_metadata(value: Any) -> Optional[Dict[str, Any]]:
+    """Scrape output stores page metadata as a one-item list."""
+    if isinstance(value, list):
+        value = value[0] if value else None
+    return value if isinstance(value, dict) and value else None
+
+
 def _is_truncated(raw: dict, notices: List[ExtractionNotice]) -> bool:
     return bool(raw.get("isTruncated")) or any(n.get("truncated") is True for n in notices)
 
@@ -112,15 +134,25 @@ def result_from_run(raw: dict, monitored: Optional[bool] = None) -> "RunResult":
         "links": [link["url"] if isinstance(link, dict) and "url" in link else link for link in links],
         "documentData": (output.get("scrapeDoc") or {}).get("data"),
     }
+    metadata = _page_metadata(scrape.get("metadata") or output.get("metadata"))
+    if metadata:
+        data["metadata"] = metadata
     notices = _run_notices(raw)
+    run_error = _run_error(raw)
     return RunResult(
         {
+            **({"error": run_error} if run_error else {}),
             "runId": raw.get("runId"),
             "status": raw.get("status"),
             "isTruncated": _is_truncated(raw, notices),
             "notices": notices,
             "hasChanges": bool(raw.get("hasChanges")),
             "changedFormats": (output.get("_comparison") or {}).get("changedFormats") or [],
+            **(
+                {"crawlChanges": output["_comparison"]["crawlChanges"]}
+                if isinstance((output.get("_comparison") or {}).get("crawlChanges"), list)
+                else {}
+            ),
             "data": data,
             "screenshots": list((raw.get("binaryOutput") or {}).values()),
         },
@@ -214,6 +246,19 @@ class Run(dict):
         return _run_notices(self._raw)
 
     @property
+    def error(self) -> Optional[Dict[str, Any]]:
+        """Failed or cancelled runs: ``{"code": ..., "message": ...}``; ``None`` otherwise."""
+        return _run_error(self._raw)
+
+    @property
+    def error_code(self) -> Optional[str]:
+        """Failed or cancelled runs: ``"blocked"``, ``"captcha"``, ``"timeout"``,
+        ``"dns"``, ``"navigation"``, ``"http_error"``, ``"credits"``,
+        ``"aborted"`` or ``"internal"``; ``None`` otherwise."""
+        error = _run_error(self._raw)
+        return error["code"] if error else None
+
+    @property
     def result(self) -> "RunResult":
         """The run's output, in the same shape ``robot.run()`` returns."""
         return result_from_run(self._raw, self._monitored)
@@ -227,7 +272,9 @@ class Run(dict):
         return self._raw
 
 
-MONITORABLE_TYPES = ("scrape", "crawl", "extract")
+MONITORABLE_TYPES = ("scrape", "crawl", "extract", "search")
+#: Robot types whose monitoring only Maxun Cloud supports.
+CLOUD_ONLY_MONITORING_TYPES = ("search",)
 
 
 # (key in the result, key in the server's run data)
@@ -259,6 +306,12 @@ def _result_fields(raw: dict, monitored: Optional[bool]) -> Dict[str, Any]:
             out[key] = data[source]
     if raw.get("screenshots"):
         out["screenshots"] = raw["screenshots"]
+    metadata = _page_metadata(data.get("metadata"))
+    if metadata:
+        out["metadata"] = metadata
+    run_error = _run_error(raw)
+    if run_error:
+        out["error"] = run_error
     notices = _run_notices(raw)
     if notices or raw.get("isTruncated"):
         out["isTruncated"] = _is_truncated(raw, notices)
@@ -297,6 +350,10 @@ class RunResult(dict):
     - ``is_truncated``, ``notices`` - whether (and why) an extraction step
       stopped early; ``isTruncated`` and ``notices`` are in the dict only when
       the server reported a notice
+    - ``metadata`` - scrape robots: the page's ``statusCode``, ``finalUrl``,
+      ``title``, ``description`` and ``language`` (crawl pages and scraped
+      search results carry the same dict as ``page["metadata"]``)
+    - ``error``, ``error_code`` - why a stored run failed (``None`` otherwise)
 
     Code written for 0.0.x, like ``result["data"]["listData"]``, still works.
     """
@@ -394,7 +451,19 @@ class RunResult(dict):
 
     @property
     def changed_pages(self) -> Dict[str, List[str]]:
-        return self._raw.get("changedPages") or {"added": [], "removed": [], "changed": []}
+        """Crawl and search robots: URLs added, removed or changed since the previous run."""
+        if self._raw.get("changedPages"):
+            return self._raw["changedPages"]
+        if self._raw.get("crawlChanges"):
+            return changed_pages_from(self._raw["crawlChanges"])
+        return {"added": [], "removed": [], "changed": []}
+
+    @property
+    def crawl_changes(self) -> List[Dict[str, Any]]:
+        """Maxun Cloud, monitored crawl and search robots: each changed page,
+        ``{"group", "url", "status": "added"|"removed"|"modified", "changedFields"}``."""
+        changes = self._raw.get("crawlChanges")
+        return list(changes) if isinstance(changes, list) else []
 
     @property
     def is_truncated(self) -> bool:
@@ -408,6 +477,23 @@ class RunResult(dict):
         "stopReason": "time_limit", "truncated": True, "itemsCollected": 12}``.
         ``[]`` if the server reported nothing."""
         return _run_notices(self._raw)
+
+    @property
+    def metadata(self) -> Optional[Dict[str, Any]]:
+        """Scrape robots: what the browser saw when it loaded the page,
+        ``{"statusCode", "finalUrl", "title", "description", "language"}``."""
+        return _page_metadata(self.data.get("metadata"))
+
+    @property
+    def error(self) -> Optional[Dict[str, Any]]:
+        """Failed or cancelled runs: ``{"code": ..., "message": ...}``; ``None`` otherwise."""
+        return _run_error(self._raw)
+
+    @property
+    def error_code(self) -> Optional[str]:
+        """Failed or cancelled runs: the error code (see :class:`RunFailedError`)."""
+        error = _run_error(self._raw)
+        return error["code"] if error else None
 
 
 class Robot(dict):
@@ -489,18 +575,31 @@ class Robot(dict):
 
     # ---------- running ----------
 
+    async def replace_document(self, file: Union[str, bytes], *, file_name: Optional[str] = None) -> dict:
+        """Replace this document robot's stored document (doc-extract / doc-parse only).
+
+        :param file: A path, bytes (then pass ``file_name``) or a public http(s) URL.
+        :returns: The server's response, e.g. ``{"message": ..., "documentFileName": ...}``.
+        """
+        if self.type and self.type not in ("doc-extract", "doc-parse"):
+            raise ValueError(f'replace_document() only works on document robots, not "{self.type}" robots.')
+        return await self.client.replace_document(self.id, file, file_name=file_name)
+
     async def run(
         self,
         options: Optional[Dict[str, Any]] = None,
         *,
         formats: Optional[List[Format]] = None,
         smart_queries: Optional[str] = None,
+        document_url: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> RunResult:
         """Run the robot and wait for it to finish.
 
         :param formats: Output formats for this run only (defaults to the robot's).
         :param smart_queries: A question for the LLM about the page, this run only.
+        :param document_url: Document robots: run on this public http(s) URL
+            instead of the stored document, this run only.
         :param timeout: Seconds to wait. By default waits until the run finishes.
         :raises RunFailedError: if the run fails or is aborted.
         """
@@ -510,12 +609,15 @@ class Robot(dict):
                 merged.update(options)
             else:
                 merged.update({k: getattr(options, k) for k in vars(options)})
-        for key, value in (("formats", formats), ("smart_queries", smart_queries), ("timeout", timeout)):
+        for key, value in (("formats", formats), ("smart_queries", smart_queries), ("document_url", document_url),
+                           ("timeout", timeout)):
             if value is not None:
                 merged[key] = value
         raw = dict(await self.client.execute_robot(self.id, merged))
         await self._add_missing_outputs(raw, merged.get("formats") or self.formats)
-        if self.type == "crawl" and self.is_monitoring:
+        if isinstance(raw.get("crawlChanges"), list) and raw["crawlChanges"]:
+            raw["changedPages"] = changed_pages_from(raw["crawlChanges"])
+        elif self.type == "crawl" and self.is_monitoring:
             await self._compare_crawl_run(raw)
         return RunResult(raw, monitored=self.is_monitoring)
 
@@ -546,16 +648,21 @@ class Robot(dict):
         result["changedPages"] = pages
 
     async def _add_missing_outputs(self, result: dict, formats: List[str]) -> None:
-        """The run endpoint leaves out links and document-extract data, so read
-        them from the stored run."""
+        """The run endpoint leaves out links, document-extract data and a
+        scrape's page metadata, so read them from the stored run."""
         wants_links = "links" in (formats or [])
         is_document = self.type == "doc-extract"
-        if not (wants_links or is_document) or not result.get("runId"):
+        # Only Maxun Cloud stores a scrape's page metadata, so only it is asked.
+        wants_metadata = (
+            self.type == "scrape" and self.client.is_cloud and (result.get("data") or {}).get("metadata") is None
+        )
+        if not (wants_links or is_document or wants_metadata) or not result.get("runId"):
             return
         try:
             run = await self.client.get_run(self.id, result["runId"])
         except MaxunError as e:
-            warn(f"The run succeeded but its links/document data could not be loaded: {e}")
+            if wants_links or is_document:
+                warn(f"The run succeeded but its links/document data could not be loaded: {e}")
             return
         output = run.get("serializableOutput") or {}
         data = dict(result.get("data") or {})
@@ -566,6 +673,10 @@ class Robot(dict):
             ]
         if is_document:
             data["documentData"] = (output.get("scrapeDoc") or {}).get("data")
+        if wants_metadata:
+            metadata = (output.get("scrape") or {}).get("metadata") or output.get("metadata")
+            if metadata:
+                data["metadata"] = metadata
         result["data"] = data
 
     async def _raw_runs(self) -> List[dict]:
@@ -593,13 +704,16 @@ class Robot(dict):
     # ---------- monitoring ----------
 
     async def set_monitoring(self, enabled: bool = True) -> None:
-        """Turn change monitoring on or off (scrape, crawl and extract robots).
+        """Turn change monitoring on or off (scrape, crawl and extract robots;
+        search robots on Maxun Cloud only).
         When on, every run is compared with the previous successful run; see
         ``result.has_changes`` and ``get_run_diff``."""
         if enabled and self.type not in MONITORABLE_TYPES:
             raise ValueError(
-                f"Change monitoring works for scrape, crawl and extract robots, not {self.type} robots."
+                f"Change monitoring works for scrape, crawl, extract and search robots, not {self.type} robots."
             )
+        if enabled and self.type in CLOUD_ONLY_MONITORING_TYPES:
+            self.client.require_cloud("Search monitoring")
         await self.update({"meta": {"compareRuns": bool(enabled)}})
 
     async def get_run_diff(self, run_id: str, format: Optional[str] = None) -> dict:

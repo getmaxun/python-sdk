@@ -14,7 +14,7 @@ import respx
 
 from maxun import (
     Config, ConflictError, Crawl, Extract, Maxun, MaxunSync, NotFoundError,
-    RunFailedError, Scrape, ValidationError,
+    RunFailedError, Scrape, ValidationError, CloudOnlyError,
 )
 # Older option classes: still work, no longer exported from ``maxun``.
 from maxun.types import CrawlConfig, ScheduleConfig, SearchConfig, WebhookConfig
@@ -47,6 +47,14 @@ def body(route, i=-1):
 @pytest.fixture
 def mock():
     with respx.mock(base_url=BASE, assert_all_called=False) as m:
+        yield m
+
+
+@pytest.fixture
+async def cloud_maxun():
+    # BASE is localhost (self-hosted); mark the client as Cloud, as a maxun.dev base URL would.
+    async with Maxun(api_key="k", base_url=BASE) as m:
+        m.client.is_cloud = True
         yield m
 
 
@@ -105,7 +113,8 @@ async def test_crawl_defaults(mock, maxun):
     sent = body(route)
     assert sent["url"] == "https://e.com"
     assert sent["crawlConfig"] == {"mode": "domain", "limit": 50, "maxDepth": 3, "respectRobots": True,
-                                   "useSitemap": True, "followLinks": True}
+                                   "useSitemap": True, "followLinks": True, "outputFormats": ["markdown"]}
+    assert sent["formats"] == ["markdown"]
 
 
 async def test_crawl_partial_dict_and_monitor(mock, maxun):
@@ -211,6 +220,41 @@ async def test_document_parse_formats(mock, maxun, tmp_path):
 async def test_document_unsupported_type(maxun):
     with pytest.raises(ValueError, match="Unsupported document type"):
         await maxun.documents.parse("P", b"x", file_name="a.txt")
+
+
+async def test_document_create_from_url(mock, cloud_maxun):
+    maxun = cloud_maxun
+    route = mock.post("robots/document").respond(201, json={"data": robot_record(type_="doc-extract")})
+    await maxun.documents.extract("D", "https://example.com/invoice.pdf", "totals")
+    content = route.calls[-1].request.content.decode()
+    assert 'name="documentUrl"' in content and "https://example.com/invoice.pdf" in content
+    assert 'name="file"' not in content
+    route = mock.post("robots/document-parse").respond(201, json={"data": robot_record(type_="doc-parse")})
+    await maxun.documents.parse("P", "http://example.com/r.docx", formats=["markdown"])
+    content = route.calls[-1].request.content.decode()
+    assert 'name="documentUrl"' in content and 'name="file"' not in content
+
+
+async def test_document_run_with_url(mock, cloud_maxun):
+    maxun = cloud_maxun
+    mock.get("robots/d1").respond(json={"data": robot_record("d1", type_="doc-parse")})
+    route = mock.post("robots/d1/execute").respond(json={"data": RUN_RESULT})
+    await (await maxun.robots.get("d1")).run(document_url="https://example.com/b.pdf")
+    assert body(route)["documentUrl"] == "https://example.com/b.pdf"
+
+
+async def test_document_replace(mock, cloud_maxun):
+    maxun = cloud_maxun
+    mock.get("robots/d1").respond(json={"data": robot_record("d1", type_="doc-extract")})
+    route = mock.put("robots/d1/document").respond(json={"message": "ok", "documentFileName": "new.pdf"})
+    robot = await maxun.robots.get("d1")
+    res = await robot.replace_document(b"bytes", file_name="new.pdf")
+    assert res["documentFileName"] == "new.pdf"
+    content = route.calls[-1].request.content.decode()
+    assert 'name="file"; filename="new.pdf"' in content and "documentUrl" not in content
+    await robot.replace_document("https://example.com/new.pdf")
+    content = route.calls[-1].request.content.decode()
+    assert 'name="documentUrl"' in content and 'name="file"' not in content
 
 
 async def test_document_error_is_maxun_error(mock, maxun):
@@ -637,11 +681,15 @@ async def test_unmonitored_crawl_skips_comparison(mock, maxun):
 
 
 async def test_monitoring_only_for_supported_types(mock, maxun):
-    mock.get("robots/s1").respond(json={"data": robot_record("s1", type_="search")})
-    robot = await maxun.robots.get("s1")
-    with pytest.raises(ValueError, match="scrape, crawl and extract"):
+    mock.get("robots/d1").respond(json={"data": robot_record("d1", type_="doc-parse")})
+    robot = await maxun.robots.get("d1")
+    with pytest.raises(ValueError, match="scrape, crawl, extract and search"):
         await robot.set_monitoring(True)
-    with pytest.raises(TypeError):
+    # Search monitoring is Maxun Cloud only.
+    mock.get("robots/s1").respond(json={"data": robot_record("s1", type_="search")})
+    with pytest.raises(CloudOnlyError, match="Search monitoring"):
+        await (await maxun.robots.get("s1")).set_monitoring(True)
+    with pytest.raises(CloudOnlyError):
         await maxun.search.create("Q", "query", monitor=True)
 
 
@@ -699,7 +747,7 @@ async def test_crawl_name_first(mock, maxun):
     assert sent["name"] == "Docs" and sent["url"] == "https://docs.e.com" and sent["formats"] == ["text"]
     assert sent["crawlConfig"] == {
         "mode": "domain", "limit": 5, "maxDepth": 2, "includePaths": ["/blog/*"],
-        "respectRobots": True, "useSitemap": True, "followLinks": True,
+        "respectRobots": True, "useSitemap": True, "followLinks": True, "outputFormats": ["text"],
     }
 
 
@@ -876,7 +924,8 @@ async def test_crawl_page_options(mock, maxun):
     assert "scrapeOptions" not in body(route)["crawlConfig"]
 
 
-async def test_search_country_lang_and_page_options(mock, maxun):
+async def test_search_country_lang_and_page_options(mock, cloud_maxun):
+    maxun = cloud_maxun
     route = mock.post("search").respond(201, json={"data": robot_record(type_="search")})
     await maxun.search("Q", "ai", mode="scrape", time_range="week", country="DE", lang=" en ",
                        formats=["markdown", "rawHtml"], page_options={"only_main_content": False})
@@ -884,7 +933,7 @@ async def test_search_country_lang_and_page_options(mock, maxun):
     assert sent["searchConfig"] == {
         "query": "ai", "mode": "scrape", "limit": 10,
         "filters": {"timeRange": "week", "country": "de", "lang": "en"},
-        "scrapeOptions": {"onlyMainContent": False},
+        "scrapeOptions": {"onlyMainContent": False}, "outputFormats": ["markdown", "rawHtml"],
     }
     assert sent["formats"] == ["markdown", "rawHtml"]
 
@@ -1023,3 +1072,117 @@ def test_page_option_types_exported():
     for name in ("PageOptions", "ScrapePageOptions", "Cookie", "ExtractionNotice"):
         assert name in maxun.__all__ and hasattr(maxun, name)
     assert issubclass(ScrapePageOptions, PageOptions)
+
+
+# ---------- crawl/search concurrency, JSON Schema, run errors and page metadata ----------
+
+SCHEMA = {"type": "object", "properties": {"unit_price": {"type": "number"}, "name": {"type": "string"}},
+          "required": ["unit_price"]}
+METADATA = {"statusCode": 200, "finalUrl": "https://e.com/", "title": "E", "description": "An example",
+            "language": "en"}
+
+
+async def test_crawl_link_options_and_concurrency(mock, maxun):
+    route = mock.post("crawl").respond(201, json={"data": robot_record(type_="crawl")})
+    await maxun.crawl("Docs", "https://e.com", allow_external_links=True, ignore_query_parameters=True, concurrency=8)
+    assert body(route)["crawlConfig"] == {
+        "mode": "domain", "limit": 50, "maxDepth": 3, "respectRobots": True, "useSitemap": True,
+        "followLinks": True, "allowExternalLinks": True, "ignoreQueryParameters": True, "concurrency": 8,
+        "outputFormats": ["markdown"],
+    }
+    # The server lowers values above 10 or the plan's limit, so they are sent as given.
+    await maxun.crawl.create("C", "https://e.com", {"concurrency": 20, "ignore_query_parameters": True})
+    cfg = body(route)["crawlConfig"]
+    assert cfg["concurrency"] == 20 and cfg["ignoreQueryParameters"] is True
+    calls = len(route.calls)
+    for bad in (0, -1, 2.5, "3", True):
+        with pytest.raises(ValueError, match="concurrency"):
+            await maxun.crawl("Docs", "https://e.com", concurrency=bad)
+    with pytest.raises(ValueError, match="concurrency"):
+        await maxun.crawl.create("C", "https://e.com", {"concurrency": 0})
+    assert len(route.calls) == calls
+
+
+async def test_search_concurrency(mock, cloud_maxun):
+    maxun = cloud_maxun
+    route = mock.post("search").respond(201, json={"data": robot_record(type_="search")})
+    await maxun.search("AI", "AI news", mode="scrape", concurrency=5)
+    assert body(route)["searchConfig"] == {"query": "AI news", "mode": "scrape", "limit": 10, "concurrency": 5,
+                                            "outputFormats": ["markdown"]}
+    with pytest.raises(ValueError, match="concurrency"):
+        await maxun.search("AI", "AI news", mode="scrape", concurrency=0)
+    with pytest.warns(UserWarning, match="concurrency only applies"):
+        await maxun.search("AI", "AI news", concurrency=2)
+
+
+async def test_llm_extract_sends_schema(mock, cloud_maxun):
+    maxun = cloud_maxun
+    route = mock.post("extract/llm").respond(json={"success": True, "data": {"robotId": "r9"}})
+    mock.get("robots/r9").respond(json={"data": robot_record("r9", type_="extract")})
+    await maxun.extract("Prices", "https://e.com", prompt="prices", schema=SCHEMA)
+    # Sent exactly as written: snake_case property names are not camelCased.
+    assert body(route) == {"prompt": "prices", "url": "https://e.com", "robotName": "Prices", "schema": SCHEMA}
+    await maxun.extract.from_prompt("prices", name="P", schema=SCHEMA)
+    assert body(route)["schema"] == SCHEMA
+    with pytest.raises(TypeError, match="JSON Schema"):
+        await maxun.extract("X", prompt="x", schema='{"type": "object"}')
+    with pytest.raises(TypeError, match="schema goes with prompt"):
+        maxun.extract("X", "https://e.com", schema=SCHEMA)
+
+
+async def test_document_extract_sends_schema_as_json_text(mock, cloud_maxun):
+    maxun = cloud_maxun
+    route = mock.post("robots/document").respond(201, json={"data": robot_record("d1", type_="doc-extract")})
+    await maxun.documents.extract("Invoice", b"bytes", "totals", file_name="a.pdf", schema=SCHEMA)
+    content = route.calls[-1].request.content.decode()
+    assert f'name="schema"\r\n\r\n{json.dumps(SCHEMA)}\r\n' in content
+    await maxun.documents.extract("Invoice", b"bytes", "totals", file_name="a.pdf")
+    assert 'name="schema"' not in route.calls[-1].request.content.decode()
+
+
+async def test_run_error_code_and_page_metadata(mock, maxun):
+    ok = {
+        "id": "1", "runId": "ok", "status": "success", "robotMetaId": "r1", "error": None,
+        "serializableOutput": {
+            "scrape": {"markdown": [{"content": "# E"}], "metadata": [METADATA]},
+            "crawl": [{"url": "https://e.com/a", "metadata": {**METADATA, "statusCode": 404}}],
+            "_notices": [{"action": "scrape", "stopReason": "http_error", "truncated": False,
+                          "itemsCollected": 1, "detail": "HTTP 404 for https://e.com/a"}],
+        },
+    }
+    bad = {"id": "2", "runId": "bad", "status": "failed", "robotMetaId": "r1", "serializableOutput": {},
+           "error": {"code": "captcha", "message": "The page showed a CAPTCHA"}}
+    v1 = {"id": "3", "runId": "v1", "status": "failed", "error": "Timed out", "errorCode": "timeout"}
+    mock.get("robots/r1").respond(json={"data": robot_record()})
+    mock.get("robots/r1/runs").respond(json={"data": [ok, bad, v1]})
+    robot = await maxun.robots.get("r1")
+    a, b, c = await robot.get_runs()
+    assert a.error is None and a.error_code is None
+    assert a.result.metadata == METADATA and a.result["metadata"] == METADATA
+    assert a.result.crawl_data[0]["metadata"]["statusCode"] == 404
+    assert a.result.notices[0]["stopReason"] == "http_error"
+    assert a.result.error_code is None and "error" not in a.result
+    assert b.error_code == "captcha" and b.error == {"code": "captcha", "message": "The page showed a CAPTCHA"}
+    assert b.result.error_code == "captcha" and b.result["error"]["code"] == "captcha"
+    assert c.error == {"code": "timeout", "message": "Timed out"}
+
+
+async def test_run_failure_has_error_code(mock, maxun):
+    mock.get("robots/r1").respond(json={"data": robot_record()})
+    mock.post("robots/r1/execute").respond(500, json={
+        "error": "Failed to execute robot", "message": "Navigation timed out", "code": "timeout",
+        "run": {"runId": "run1", "status": "failed", "error": {"code": "timeout", "message": "Navigation timed out"}},
+    })
+    robot = await maxun.robots.get("r1")
+    with pytest.raises(RunFailedError) as info:
+        await robot.run()
+    assert info.value.code == "timeout" and info.value.run["runId"] == "run1"
+
+
+def test_new_types_exported():
+    import maxun
+    from typing import get_args
+
+    assert {"http_error", "context_truncated"} <= set(get_args(maxun.ExtractionStopReason))
+    assert "captcha" in get_args(maxun.RunErrorCode)
+    assert maxun.RunError and maxun.PageMetadata and maxun.JsonSchema

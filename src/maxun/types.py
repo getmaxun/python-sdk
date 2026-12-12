@@ -14,11 +14,12 @@ __all__ = [
     "SearchTimeRange", "PaginationType", "WebhookEvent",
     "Config", "ExtractFields", "Cookie", "PageOptions", "ScrapePageOptions",
     "ExtractionNotice", "ExtractionNoticeAction", "ExtractionStopReason",
+    "RunErrorCode", "RunError", "PageMetadata", "JsonSchema",
     "Workflow", "WorkflowFile", "RobotData", "Run", "ApiResponse",
     "ListLimitUpdate",
     "MaxunError", "AuthenticationError", "NotFoundError", "ConflictError",
-    "ValidationError", "RunFailedError",
-    "DEFAULT_BASE_URL", "WEBHOOK_EVENTS",
+    "ValidationError", "RunFailedError", "CloudOnlyError", "CrawlPageChange",
+    "DEFAULT_BASE_URL", "WEBHOOK_EVENTS", "CLOUD_HOST_SUFFIX", "is_cloud_url",
 ]
 
 # Older option classes. Every method now takes plain keyword arguments; these
@@ -52,9 +53,35 @@ ExtractionNoticeAction = Literal["scrapeList", "crawl", "search", "scrape"]
 ExtractionStopReason = Literal[
     "limit_reached", "no_more_pages", "max_iterations", "time_limit", "no_progress", "error",
     "page_limit_default_applied",
+    # The page answered with HTTP status 400 or higher; whatever it returned is kept.
+    "http_error",
+    # The content was too long for the model, which saw a shortened copy.
+    "context_truncated",
+]
+RunErrorCode = Literal[
+    "blocked", "captcha", "timeout", "dns", "navigation", "http_error", "credits", "aborted", "internal",
 ]
 
+# A JSON Schema (draft-07 subset) for LLM extraction, as a plain dict. The server
+# accepts type, properties, items, required, enum, description, title, format,
+# additionalProperties (boolean) and $schema; $ref, combinators and conditionals
+# are rejected. At most 32 KB, 6 levels deep and 200 properties.
+JsonSchema = Dict[str, Any]
+
 DEFAULT_BASE_URL = "https://app.maxun.dev/api/sdk/"
+#: Hosts treated as Maxun Cloud: ``maxun.dev`` and its subdomains.
+CLOUD_HOST_SUFFIX = "maxun.dev"
+
+
+def is_cloud_url(base_url: str) -> bool:
+    """True when ``base_url`` is on Maxun Cloud's domain (``maxun.dev`` or a subdomain)."""
+    from urllib.parse import urlparse
+
+    try:
+        host = (urlparse(base_url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == CLOUD_HOST_SUFFIX or host.endswith("." + CLOUD_HOST_SUFFIX)
 WEBHOOK_EVENTS = ("run_completed", "run_failed")
 
 
@@ -143,7 +170,8 @@ class ExecutionOptions:
 
     ``formats`` overrides the robot's output formats for this run only.
     ``smart_queries`` asks the LLM a question about the scraped page for this
-    run only (scrape robots). ``timeout`` is in seconds; ``None`` waits until
+    run only (scrape robots). ``document_url`` runs a document robot on another
+    document for this run only. ``timeout`` is in seconds; ``None`` waits until
     the run finishes.
     """
 
@@ -155,6 +183,8 @@ class ExecutionOptions:
     wait_for_completion: Optional[bool] = None
     formats: Optional[List[Format]] = None
     smart_queries: Optional[str] = None
+    #: Document robots only: run on this public http(s) URL instead of the stored document.
+    document_url: Optional[str] = None
 
 
 # ======================
@@ -226,6 +256,25 @@ class ExtractionNotice(TypedDict, total=False):
     detail: str
 
 
+class RunError(TypedDict):
+    """Why a run failed or was cancelled: ``{"code": "timeout", "message": "..."}``."""
+
+    code: RunErrorCode
+    message: str
+
+
+class PageMetadata(TypedDict):
+    """What the browser saw when it loaded a page. On scrape results
+    (``result.metadata``) and on every crawl page and scraped search result
+    (``page["metadata"]``)."""
+
+    statusCode: Optional[int]
+    finalUrl: str
+    title: Optional[str]
+    description: Optional[str]
+    language: Optional[str]
+
+
 # ======================
 # Extract
 # ======================
@@ -264,6 +313,10 @@ class CrawlConfig:
     ``"path"``. ``limit`` is the maximum number of pages; ``max_depth`` is how
     many links deep to follow. ``include_paths``/``exclude_paths`` are URL
     patterns. ``page_options`` (:class:`PageOptions`) applies to every page.
+    ``allow_external_links`` also follows links to other domains;
+    ``ignore_query_parameters`` treats URLs that differ only in their query
+    string as one page; ``concurrency`` is how many pages load in parallel
+    (1-10, server default 3, lowered to your plan's limit).
     """
 
     mode: CrawlMode = "domain"
@@ -275,6 +328,9 @@ class CrawlConfig:
     use_sitemap: bool = True
     follow_links: bool = True
     page_options: Optional[PageOptions] = None
+    allow_external_links: Optional[bool] = None
+    ignore_query_parameters: Optional[bool] = None
+    concurrency: Optional[int] = None
 
 
 @dataclass
@@ -298,6 +354,8 @@ class SearchConfig:
     ``country`` (ISO 3166-1 alpha-2, e.g. ``"us"``) and ``lang`` (ISO 639-1,
     e.g. ``"en"``) set the search region and language. ``page_options``
     (:class:`PageOptions`) applies to every scraped result in scrape mode.
+    ``concurrency`` (scrape mode) is how many results are scraped in parallel
+    (1-10, server default 3, lowered to your plan's limit).
     """
 
     query: str
@@ -309,6 +367,7 @@ class SearchConfig:
     country: Optional[str] = None
     lang: Optional[str] = None
     page_options: Optional[PageOptions] = None
+    concurrency: Optional[int] = None
 
 
 @dataclass
@@ -369,5 +428,46 @@ class ValidationError(MaxunError):
     """The server rejected the request's input (400)."""
 
 
+class CloudOnlyError(MaxunError):
+    """A Maxun Cloud only feature was used against a self-hosted server.
+
+    Raised before any request is made; ``feature`` names it. The client uses
+    Maxun Cloud when ``base_url`` is left at its default (or is any
+    ``maxun.dev`` host).
+    """
+
+    def __init__(self, feature: str):
+        super().__init__(
+            f"{feature} is available on Maxun Cloud only, and this client points at a self-hosted server. "
+            "Maxun Cloud is used when base_url is left unset (https://app.maxun.dev/api/sdk/)."
+        )
+        self.feature = feature
+
+
+class CrawlPageChange(TypedDict, total=False):
+    """One page (crawl) or result (search) that changed since the previous run,
+    as Maxun Cloud reports it on monitored crawl and search runs."""
+
+    group: str
+    url: str
+    status: Literal["added", "removed", "modified"]
+    changedFields: List[str]
+
+
 class RunFailedError(MaxunError):
-    """The robot ran but the run failed or was aborted."""
+    """The robot ran but the run failed or was aborted.
+
+    ``code`` says why (``"blocked"``, ``"captcha"``, ``"timeout"``, ``"dns"``,
+    ``"navigation"``, ``"http_error"``, ``"credits"``, ``"aborted"`` or
+    ``"internal"``) when the server classified it; ``run`` is the ended run,
+    ``{"runId", "status", "error": {"code", "message"}}``, when it was returned.
+    """
+
+    def __init__(self, message: str, status_code: Optional[int] = None, details: Any = None):
+        super().__init__(message, status_code=status_code, details=details)
+        run = details.get("run") if isinstance(details, dict) else None
+        self.run: Optional[Dict[str, Any]] = run if isinstance(run, dict) else None
+        code = details.get("code") if isinstance(details, dict) else None
+        if not code and self.run and isinstance(self.run.get("error"), dict):
+            code = self.run["error"].get("code")
+        self.code: Optional[str] = code or None
