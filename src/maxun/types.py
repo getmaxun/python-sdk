@@ -18,8 +18,8 @@ __all__ = [
     "Workflow", "WorkflowFile", "RobotData", "Run", "ApiResponse",
     "ListLimitUpdate",
     "MaxunError", "AuthenticationError", "NotFoundError", "ConflictError",
-    "ValidationError", "RunFailedError",
-    "DEFAULT_BASE_URL", "WEBHOOK_EVENTS",
+    "ValidationError", "RunFailedError", "CloudOnlyError", "CrawlPageChange",
+    "DEFAULT_BASE_URL", "WEBHOOK_EVENTS", "CLOUD_HOST_SUFFIX", "is_cloud_url",
 ]
 
 # Older option classes. Every method now takes plain keyword arguments; these
@@ -69,6 +69,30 @@ RunErrorCode = Literal[
 JsonSchema = Dict[str, Any]
 
 DEFAULT_BASE_URL = "https://app.maxun.dev/api/sdk/"
+#: Hosts treated as Maxun Cloud when ``cloud`` is not set: ``maxun.dev`` and its subdomains.
+CLOUD_HOST_SUFFIX = "maxun.dev"
+
+
+def is_cloud_url(base_url: str) -> bool:
+    """True when ``base_url`` is on Maxun Cloud's domain (``maxun.dev`` or a subdomain)."""
+    from urllib.parse import urlparse
+
+    try:
+        host = (urlparse(base_url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == CLOUD_HOST_SUFFIX or host.endswith("." + CLOUD_HOST_SUFFIX)
+
+
+def _parse_cloud_flag(value: Optional[str]) -> Optional[bool]:
+    if value is None or not value.strip():
+        return None
+    v = value.strip().lower()
+    if v in ("1", "true", "yes", "on"):
+        return True
+    if v in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f'MAXUN_CLOUD must be true or false, not "{value}".')
 WEBHOOK_EVENTS = ("run_completed", "run_failed")
 
 
@@ -93,6 +117,12 @@ class Config:
     base_url: Optional[str] = None
     team_id: Optional[str] = None
     timeout: float = 30.0
+    #: Whether ``base_url`` is Maxun Cloud. Cloud-only features raise
+    #: :class:`CloudOnlyError` before any request when this is False. Defaults to
+    #: ``MAXUN_CLOUD`` ("true"/"false"), else True for a ``maxun.dev`` base URL
+    #: (the default) and False otherwise. Set True for Maxun Cloud behind
+    #: another hostname.
+    cloud: Optional[bool] = None
 
     def __post_init__(self) -> None:
         self.api_key = self.api_key or os.environ.get("MAXUN_API_KEY")
@@ -104,6 +134,11 @@ class Config:
             )
         if not self.base_url.endswith("/"):
             self.base_url += "/"
+        if self.cloud is not None and not isinstance(self.cloud, bool):
+            raise TypeError("cloud must be True or False.")
+        if self.cloud is None:
+            flag = _parse_cloud_flag(os.environ.get("MAXUN_CLOUD"))
+            self.cloud = flag if flag is not None else is_cloud_url(self.base_url)
 
 
 # ======================
@@ -413,6 +448,32 @@ class ConflictError(MaxunError):
 
 class ValidationError(MaxunError):
     """The server rejected the request's input (400)."""
+
+
+class CloudOnlyError(MaxunError):
+    """A Maxun Cloud only feature was used against a self-hosted server.
+
+    Raised before any request is made; ``feature`` names it. If your server is
+    Maxun Cloud under another hostname, pass ``cloud=True`` (or set
+    ``MAXUN_CLOUD=true``).
+    """
+
+    def __init__(self, feature: str):
+        super().__init__(
+            f"{feature} is available on Maxun Cloud only, and this client points at a self-hosted server. "
+            "If this server is Maxun Cloud, create the client with cloud=True or set MAXUN_CLOUD=true."
+        )
+        self.feature = feature
+
+
+class CrawlPageChange(TypedDict, total=False):
+    """One page (crawl) or result (search) that changed since the previous run,
+    as Maxun Cloud reports it on monitored crawl and search runs."""
+
+    group: str
+    url: str
+    status: Literal["added", "removed", "modified"]
+    changedFields: List[str]
 
 
 class RunFailedError(MaxunError):

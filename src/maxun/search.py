@@ -38,6 +38,7 @@ class Search(Resource):
         llm_api_key: Optional[str] = None,
         llm_base_url: Optional[str] = None,
         page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
+        monitor: Optional[bool] = None,
     ) -> Robot:
         """Create a search robot. Run it with ``await robot.run()`` and read
         ``result.search_data``.
@@ -50,6 +51,10 @@ class Search(Resource):
         :param llm_*: Self-hosted Maxun only, needed for the ``summary`` format.
         :param page_options: A :class:`PageOptions` or dict applied to every
             scraped result (scrape mode). Overrides ``search_config.page_options``.
+        :param monitor: Maxun Cloud only. Compare every run with the previous
+            one; read ``result.changed_pages``.
+
+        ``country``, ``lang`` and ``concurrency`` are Maxun Cloud only.
         """
         if isinstance(search_config, str):
             search_config = SearchConfig(query=search_config)
@@ -105,6 +110,7 @@ class Search(Resource):
                 "name": name,
                 "searchConfig": payload,
                 **({"formats": check_formats(formats)} if formats else {}),
+                **({"monitor": bool(monitor)} if monitor is not None else {}),
                 **build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url),
             }
         )
@@ -127,6 +133,7 @@ class Search(Resource):
         llm_base_url: Optional[str] = None,
         page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
         concurrency: Optional[int] = None,
+        monitor: Optional[bool] = None,
     ) -> Robot:
         """Create a search robot::
 
@@ -138,8 +145,8 @@ class Search(Resource):
             ``"scrape"`` also opens and scrapes every result.
         :param limit: Number of results.
         :param time_range: ``"day"``, ``"week"``, ``"month"`` or ``"year"``.
-        :param country: Search region, an ISO 3166-1 alpha-2 code such as ``"us"`` or ``"de"``.
-        :param lang: Search language, an ISO 639-1 code such as ``"en"``.
+        :param country: Maxun Cloud only. Search region, an ISO 3166-1 alpha-2 code such as ``"us"`` or ``"de"``.
+        :param lang: Maxun Cloud only. Search language, an ISO 639-1 code such as ``"en"``.
         :param formats: What to capture from each result in scrape mode. Defaults to ["markdown"].
         :param llm_*: Self-hosted Maxun only, needed for the ``summary`` format.
         :param page_options: A :class:`PageOptions` or dict applied to every
@@ -147,7 +154,8 @@ class Search(Resource):
         :param concurrency: Scrape mode: results scraped in parallel, 1-10
             (server default 3). Runs use at most your plan's limit (None 1,
             Trial 2, Pay as you go 3, Starter 3, Growth 5, Pro 8, Elite 10);
-            higher values are lowered, not rejected.
+            higher values are lowered, not rejected. Maxun Cloud only.
+        :param monitor: Maxun Cloud only. Compare every run with the previous one.
         """
         call = "maxun.search(name, query, ...)"
         check_no_extra(args, call)
@@ -160,5 +168,5 @@ class Search(Resource):
         )
         return await self.create(
             name, config, formats=formats, llm_provider=llm_provider, llm_model=llm_model,
-            llm_api_key=llm_api_key, llm_base_url=llm_base_url, page_options=page_options,
+            llm_api_key=llm_api_key, llm_base_url=llm_base_url, page_options=page_options, monitor=monitor,
         )

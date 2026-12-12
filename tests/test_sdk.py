@@ -14,7 +14,7 @@ import respx
 
 from maxun import (
     Config, ConflictError, Crawl, Extract, Maxun, MaxunSync, NotFoundError,
-    RunFailedError, Scrape, ValidationError,
+    RunFailedError, Scrape, ValidationError, CloudOnlyError,
 )
 # Older option classes: still work, no longer exported from ``maxun``.
 from maxun.types import CrawlConfig, ScheduleConfig, SearchConfig, WebhookConfig
@@ -47,6 +47,12 @@ def body(route, i=-1):
 @pytest.fixture
 def mock():
     with respx.mock(base_url=BASE, assert_all_called=False) as m:
+        yield m
+
+
+@pytest.fixture
+async def cloud_maxun():
+    async with Maxun(api_key="k", base_url=BASE, cloud=True) as m:
         yield m
 
 
@@ -105,7 +111,8 @@ async def test_crawl_defaults(mock, maxun):
     sent = body(route)
     assert sent["url"] == "https://e.com"
     assert sent["crawlConfig"] == {"mode": "domain", "limit": 50, "maxDepth": 3, "respectRobots": True,
-                                   "useSitemap": True, "followLinks": True}
+                                   "useSitemap": True, "followLinks": True, "outputFormats": ["markdown"]}
+    assert sent["formats"] == ["markdown"]
 
 
 async def test_crawl_partial_dict_and_monitor(mock, maxun):
@@ -213,7 +220,8 @@ async def test_document_unsupported_type(maxun):
         await maxun.documents.parse("P", b"x", file_name="a.txt")
 
 
-async def test_document_create_from_url(mock, maxun):
+async def test_document_create_from_url(mock, cloud_maxun):
+    maxun = cloud_maxun
     route = mock.post("robots/document").respond(201, json={"data": robot_record(type_="doc-extract")})
     await maxun.documents.extract("D", "https://example.com/invoice.pdf", "totals")
     content = route.calls[-1].request.content.decode()
@@ -225,14 +233,16 @@ async def test_document_create_from_url(mock, maxun):
     assert 'name="documentUrl"' in content and 'name="file"' not in content
 
 
-async def test_document_run_with_url(mock, maxun):
+async def test_document_run_with_url(mock, cloud_maxun):
+    maxun = cloud_maxun
     mock.get("robots/d1").respond(json={"data": robot_record("d1", type_="doc-parse")})
     route = mock.post("robots/d1/execute").respond(json={"data": RUN_RESULT})
     await (await maxun.robots.get("d1")).run(document_url="https://example.com/b.pdf")
     assert body(route)["documentUrl"] == "https://example.com/b.pdf"
 
 
-async def test_document_replace(mock, maxun):
+async def test_document_replace(mock, cloud_maxun):
+    maxun = cloud_maxun
     mock.get("robots/d1").respond(json={"data": robot_record("d1", type_="doc-extract")})
     route = mock.put("robots/d1/document").respond(json={"message": "ok", "documentFileName": "new.pdf"})
     robot = await maxun.robots.get("d1")
@@ -669,11 +679,15 @@ async def test_unmonitored_crawl_skips_comparison(mock, maxun):
 
 
 async def test_monitoring_only_for_supported_types(mock, maxun):
-    mock.get("robots/s1").respond(json={"data": robot_record("s1", type_="search")})
-    robot = await maxun.robots.get("s1")
-    with pytest.raises(ValueError, match="scrape, crawl and extract"):
+    mock.get("robots/d1").respond(json={"data": robot_record("d1", type_="doc-parse")})
+    robot = await maxun.robots.get("d1")
+    with pytest.raises(ValueError, match="scrape, crawl, extract and search"):
         await robot.set_monitoring(True)
-    with pytest.raises(TypeError):
+    # Search monitoring is Maxun Cloud only.
+    mock.get("robots/s1").respond(json={"data": robot_record("s1", type_="search")})
+    with pytest.raises(CloudOnlyError, match="Search monitoring"):
+        await (await maxun.robots.get("s1")).set_monitoring(True)
+    with pytest.raises(CloudOnlyError):
         await maxun.search.create("Q", "query", monitor=True)
 
 
@@ -731,7 +745,7 @@ async def test_crawl_name_first(mock, maxun):
     assert sent["name"] == "Docs" and sent["url"] == "https://docs.e.com" and sent["formats"] == ["text"]
     assert sent["crawlConfig"] == {
         "mode": "domain", "limit": 5, "maxDepth": 2, "includePaths": ["/blog/*"],
-        "respectRobots": True, "useSitemap": True, "followLinks": True,
+        "respectRobots": True, "useSitemap": True, "followLinks": True, "outputFormats": ["text"],
     }
 
 
@@ -908,7 +922,8 @@ async def test_crawl_page_options(mock, maxun):
     assert "scrapeOptions" not in body(route)["crawlConfig"]
 
 
-async def test_search_country_lang_and_page_options(mock, maxun):
+async def test_search_country_lang_and_page_options(mock, cloud_maxun):
+    maxun = cloud_maxun
     route = mock.post("search").respond(201, json={"data": robot_record(type_="search")})
     await maxun.search("Q", "ai", mode="scrape", time_range="week", country="DE", lang=" en ",
                        formats=["markdown", "rawHtml"], page_options={"only_main_content": False})
@@ -916,7 +931,7 @@ async def test_search_country_lang_and_page_options(mock, maxun):
     assert sent["searchConfig"] == {
         "query": "ai", "mode": "scrape", "limit": 10,
         "filters": {"timeRange": "week", "country": "de", "lang": "en"},
-        "scrapeOptions": {"onlyMainContent": False},
+        "scrapeOptions": {"onlyMainContent": False}, "outputFormats": ["markdown", "rawHtml"],
     }
     assert sent["formats"] == ["markdown", "rawHtml"]
 
@@ -1071,6 +1086,7 @@ async def test_crawl_link_options_and_concurrency(mock, maxun):
     assert body(route)["crawlConfig"] == {
         "mode": "domain", "limit": 50, "maxDepth": 3, "respectRobots": True, "useSitemap": True,
         "followLinks": True, "allowExternalLinks": True, "ignoreQueryParameters": True, "concurrency": 8,
+        "outputFormats": ["markdown"],
     }
     # The server lowers values above 10 or the plan's limit, so they are sent as given.
     await maxun.crawl.create("C", "https://e.com", {"concurrency": 20, "ignore_query_parameters": True})
@@ -1085,17 +1101,20 @@ async def test_crawl_link_options_and_concurrency(mock, maxun):
     assert len(route.calls) == calls
 
 
-async def test_search_concurrency(mock, maxun):
+async def test_search_concurrency(mock, cloud_maxun):
+    maxun = cloud_maxun
     route = mock.post("search").respond(201, json={"data": robot_record(type_="search")})
     await maxun.search("AI", "AI news", mode="scrape", concurrency=5)
-    assert body(route)["searchConfig"] == {"query": "AI news", "mode": "scrape", "limit": 10, "concurrency": 5}
+    assert body(route)["searchConfig"] == {"query": "AI news", "mode": "scrape", "limit": 10, "concurrency": 5,
+                                            "outputFormats": ["markdown"]}
     with pytest.raises(ValueError, match="concurrency"):
         await maxun.search("AI", "AI news", mode="scrape", concurrency=0)
     with pytest.warns(UserWarning, match="concurrency only applies"):
         await maxun.search("AI", "AI news", concurrency=2)
 
 
-async def test_llm_extract_sends_schema(mock, maxun):
+async def test_llm_extract_sends_schema(mock, cloud_maxun):
+    maxun = cloud_maxun
     route = mock.post("extract/llm").respond(json={"success": True, "data": {"robotId": "r9"}})
     mock.get("robots/r9").respond(json={"data": robot_record("r9", type_="extract")})
     await maxun.extract("Prices", "https://e.com", prompt="prices", schema=SCHEMA)
@@ -1109,7 +1128,8 @@ async def test_llm_extract_sends_schema(mock, maxun):
         maxun.extract("X", "https://e.com", schema=SCHEMA)
 
 
-async def test_document_extract_sends_schema_as_json_text(mock, maxun):
+async def test_document_extract_sends_schema_as_json_text(mock, cloud_maxun):
+    maxun = cloud_maxun
     route = mock.post("robots/document").respond(201, json={"data": robot_record("d1", type_="doc-extract")})
     await maxun.documents.extract("Invoice", b"bytes", "totals", file_name="a.pdf", schema=SCHEMA)
     content = route.calls[-1].request.content.decode()

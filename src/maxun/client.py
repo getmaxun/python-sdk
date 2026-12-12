@@ -12,9 +12,10 @@ from typing import Any, Dict, List, Optional, Union
 
 import httpx
 
-from ._utils import document_form_parts, get_field, to_payload, warn
+from ._utils import document_form_parts, get_field, is_document_url, to_payload, warn
 from .llm_options import build_llm_payload
 from .types import (
+    CloudOnlyError,
     WEBHOOK_EVENTS,
     AuthenticationError,
     Config,
@@ -128,6 +129,31 @@ def _webhook_entry(webhook: Union[str, WebhookConfig, Dict[str, Any]], existing:
     return entry
 
 
+def check_search_cloud_only(client: "Client", config: Any) -> None:
+    """Cloud-only fields of a (camelCase) search config: ``filters.country``,
+    ``filters.lang`` and ``concurrency``. Self-hosted Maxun ignores them, so
+    they fail here instead."""
+    if not isinstance(config, dict):
+        return
+    raw_filters = config.get("filters")
+    filters: Dict[str, Any] = raw_filters if isinstance(raw_filters, dict) else {}
+    if filters.get("country") not in (None, ""):
+        client.require_cloud("Search country filter (country)")
+    if filters.get("lang") not in (None, ""):
+        client.require_cloud("Search language filter (lang)")
+    if config.get("concurrency") is not None:
+        client.require_cloud("Search concurrency")
+
+
+def _with_output_formats(config: Any, formats: Optional[List[str]]) -> Any:
+    """Maxun Cloud reads crawl and search formats from the config's
+    ``outputFormats`` and ignores the top-level ``formats`` that self-hosted
+    Maxun reads, so formats go in both places."""
+    if not isinstance(config, dict) or not formats or "outputFormats" in config:
+        return config
+    return {**config, "outputFormats": list(formats)}
+
+
 class Client:
     """Thin async wrapper over the Maxun SDK HTTP API.
 
@@ -140,6 +166,8 @@ class Client:
         self.config = config
         self.api_key = config.api_key
         self.base_url = config.base_url
+        #: True when this client talks to Maxun Cloud (see ``Config.cloud``).
+        self.is_cloud: bool = bool(config.cloud)
 
         headers = {"x-api-key": self.api_key}
         if config.team_id:
@@ -149,7 +177,12 @@ class Client:
         self.client = httpx.AsyncClient(base_url=self.base_url, headers=headers, timeout=config.timeout)
 
     def __repr__(self) -> str:
-        return f"Client(base_url={self.base_url!r})"
+        return f"Client(base_url={self.base_url!r}, is_cloud={self.is_cloud!r})"
+
+    def require_cloud(self, feature: str) -> None:
+        """Raise :class:`CloudOnlyError` for ``feature`` unless this client points at Maxun Cloud."""
+        if not self.is_cloud:
+            raise CloudOnlyError(feature)
 
     # ---------- lifecycle ----------
 
@@ -285,9 +318,17 @@ class Client:
             body["formats"] = list(formats)
         prompt = get_field(options, "smart_queries", "smartQueries", "prompt_instructions", "promptInstructions")
         if prompt:
+            if self.is_cloud:
+                warn(
+                    "Maxun Cloud does not apply smart_queries passed to run(); the robot's own smart queries "
+                    "are used. Set them on the robot instead (maxun.scrape(name, url, smart_queries=...))."
+                )
             body["promptInstructions"] = str(prompt).strip()
         document_url = get_field(options, "document_url", "documentUrl")
         if document_url:
+            self.require_cloud("Running a document robot on a URL (document_url)")
+            if not is_document_url(document_url):
+                raise ValueError("document_url must be a public http(s) URL.")
             body["documentUrl"] = str(document_url).strip()
 
         timeout = get_field(options, "timeout")
@@ -369,16 +410,38 @@ class Client:
 
     async def extract_with_llm(self, options: dict) -> dict:
         payload = {k: v for k, v in dict(options).items() if v is not None}
+        if payload.get("schema"):
+            self.require_cloud("Custom JSON Schema extraction (schema)")
         monitor = payload.pop("monitor", None)
         if monitor is not None:
             payload["compareRuns"] = bool(monitor)
         return await self._data("POST", "extract/llm", json=payload, timeout=300)
 
     async def create_crawl_robot(self, url: str, options: dict) -> dict:
-        return await self._data("POST", "crawl", json={"url": url, **options}, timeout=120)
+        payload = dict(options)
+        # Both servers default to markdown, but Maxun Cloud reads crawl formats
+        # only from crawlConfig.outputFormats, so they are always sent.
+        formats = list(payload.get("formats") or ["markdown"])
+        payload["formats"] = formats
+        payload["crawlConfig"] = _with_output_formats(payload.get("crawlConfig"), formats)
+        return await self._data("POST", "crawl", json={"url": url, **payload}, timeout=120)
 
     async def create_search_robot(self, options: dict) -> dict:
-        return await self._data("POST", "search", json=options, timeout=120)
+        payload = dict(options)
+        config = payload.get("searchConfig")
+        check_search_cloud_only(self, config)
+        monitor = payload.pop("monitor", None)
+        if monitor:
+            self.require_cloud("Search monitoring (monitor)")
+        if monitor is not None:
+            payload["compareRuns"] = bool(monitor)
+        mode = config.get("mode") if isinstance(config, dict) else None
+        if (mode or "discover") != "discover":
+            # A discover search keeps formats out of outputFormats, which would switch it to scrape mode.
+            formats = list(payload.get("formats") or ["markdown"])
+            payload["formats"] = formats
+            payload["searchConfig"] = _with_output_formats(config, formats)
+        return await self._data("POST", "search", json=payload, timeout=120)
 
     async def create_document_extract_robot(
         self,
@@ -398,6 +461,10 @@ class Client:
         ``file`` is a path, bytes, or a public http(s) URL (sent as ``documentUrl``)."""
         if not prompt or not prompt.strip():
             raise ValueError("prompt is required")
+        if is_document_url(file):
+            self.require_cloud("Documents from a URL")
+        if schema:
+            self.require_cloud("Custom JSON Schema extraction (schema)")
         form = {"prompt": prompt.strip()}
         if robot_name:
             form["robotName"] = robot_name
@@ -432,6 +499,8 @@ class Client:
                 f"Invalid document formats: {', '.join(map(str, invalid))}. "
                 f"Use any of: {', '.join(DOCUMENT_PARSE_FORMATS)}."
             )
+        if is_document_url(file):
+            self.require_cloud("Documents from a URL")
         form: Dict[str, Any] = {}
         if robot_name:
             form["robotName"] = robot_name
@@ -451,7 +520,8 @@ class Client:
     ) -> dict:
         """Replace the stored document of a doc-extract or doc-parse robot.
         ``file`` is a path, bytes or a public http(s) URL. Returns the raw
-        response body (``{"message": ..., "documentFileName": ...}``)."""
+        response body (``{"message": ..., "documentFileName": ...}``). Maxun Cloud only."""
+        self.require_cloud("Replacing a robot's document (replace_document)")
         return await self._request(
             "PUT", f"robots/{robot_id}/document", files=document_form_parts(file, file_name), timeout=300
         )

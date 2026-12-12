@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
-from ._monitoring import compare_crawl, crawl_diff, crawl_pages, previous_successful_run
+from ._monitoring import changed_pages_from, compare_crawl, crawl_diff, crawl_pages, previous_successful_run
 from ._page_options import build_page_options
 from ._utils import warn
 from .client import Client
@@ -148,6 +148,11 @@ def result_from_run(raw: dict, monitored: Optional[bool] = None) -> "RunResult":
             "notices": notices,
             "hasChanges": bool(raw.get("hasChanges")),
             "changedFormats": (output.get("_comparison") or {}).get("changedFormats") or [],
+            **(
+                {"crawlChanges": output["_comparison"]["crawlChanges"]}
+                if isinstance((output.get("_comparison") or {}).get("crawlChanges"), list)
+                else {}
+            ),
             "data": data,
             "screenshots": list((raw.get("binaryOutput") or {}).values()),
         },
@@ -267,7 +272,9 @@ class Run(dict):
         return self._raw
 
 
-MONITORABLE_TYPES = ("scrape", "crawl", "extract")
+MONITORABLE_TYPES = ("scrape", "crawl", "extract", "search")
+#: Robot types whose monitoring only Maxun Cloud supports.
+CLOUD_ONLY_MONITORING_TYPES = ("search",)
 
 
 # (key in the result, key in the server's run data)
@@ -444,7 +451,19 @@ class RunResult(dict):
 
     @property
     def changed_pages(self) -> Dict[str, List[str]]:
-        return self._raw.get("changedPages") or {"added": [], "removed": [], "changed": []}
+        """Crawl and search robots: URLs added, removed or changed since the previous run."""
+        if self._raw.get("changedPages"):
+            return self._raw["changedPages"]
+        if self._raw.get("crawlChanges"):
+            return changed_pages_from(self._raw["crawlChanges"])
+        return {"added": [], "removed": [], "changed": []}
+
+    @property
+    def crawl_changes(self) -> List[Dict[str, Any]]:
+        """Maxun Cloud, monitored crawl and search robots: each changed page,
+        ``{"group", "url", "status": "added"|"removed"|"modified", "changedFields"}``."""
+        changes = self._raw.get("crawlChanges")
+        return list(changes) if isinstance(changes, list) else []
 
     @property
     def is_truncated(self) -> bool:
@@ -596,7 +615,9 @@ class Robot(dict):
                 merged[key] = value
         raw = dict(await self.client.execute_robot(self.id, merged))
         await self._add_missing_outputs(raw, merged.get("formats") or self.formats)
-        if self.type == "crawl" and self.is_monitoring:
+        if isinstance(raw.get("crawlChanges"), list) and raw["crawlChanges"]:
+            raw["changedPages"] = changed_pages_from(raw["crawlChanges"])
+        elif self.type == "crawl" and self.is_monitoring:
             await self._compare_crawl_run(raw)
         return RunResult(raw, monitored=self.is_monitoring)
 
@@ -627,16 +648,21 @@ class Robot(dict):
         result["changedPages"] = pages
 
     async def _add_missing_outputs(self, result: dict, formats: List[str]) -> None:
-        """The run endpoint leaves out links and document-extract data, so read
-        them from the stored run."""
+        """The run endpoint leaves out links, document-extract data and a
+        scrape's page metadata, so read them from the stored run."""
         wants_links = "links" in (formats or [])
         is_document = self.type == "doc-extract"
-        if not (wants_links or is_document) or not result.get("runId"):
+        # Only Maxun Cloud stores a scrape's page metadata, so only it is asked.
+        wants_metadata = (
+            self.type == "scrape" and self.client.is_cloud and (result.get("data") or {}).get("metadata") is None
+        )
+        if not (wants_links or is_document or wants_metadata) or not result.get("runId"):
             return
         try:
             run = await self.client.get_run(self.id, result["runId"])
         except MaxunError as e:
-            warn(f"The run succeeded but its links/document data could not be loaded: {e}")
+            if wants_links or is_document:
+                warn(f"The run succeeded but its links/document data could not be loaded: {e}")
             return
         output = run.get("serializableOutput") or {}
         data = dict(result.get("data") or {})
@@ -647,6 +673,10 @@ class Robot(dict):
             ]
         if is_document:
             data["documentData"] = (output.get("scrapeDoc") or {}).get("data")
+        if wants_metadata:
+            metadata = (output.get("scrape") or {}).get("metadata") or output.get("metadata")
+            if metadata:
+                data["metadata"] = metadata
         result["data"] = data
 
     async def _raw_runs(self) -> List[dict]:
@@ -674,13 +704,16 @@ class Robot(dict):
     # ---------- monitoring ----------
 
     async def set_monitoring(self, enabled: bool = True) -> None:
-        """Turn change monitoring on or off (scrape, crawl and extract robots).
+        """Turn change monitoring on or off (scrape, crawl and extract robots;
+        search robots on Maxun Cloud only).
         When on, every run is compared with the previous successful run; see
         ``result.has_changes`` and ``get_run_diff``."""
         if enabled and self.type not in MONITORABLE_TYPES:
             raise ValueError(
-                f"Change monitoring works for scrape, crawl and extract robots, not {self.type} robots."
+                f"Change monitoring works for scrape, crawl, extract and search robots, not {self.type} robots."
             )
+        if enabled and self.type in CLOUD_ONLY_MONITORING_TYPES:
+            self.client.require_cloud("Search monitoring")
         await self.update({"meta": {"compareRuns": bool(enabled)}})
 
     async def get_run_diff(self, run_id: str, format: Optional[str] = None) -> dict:
