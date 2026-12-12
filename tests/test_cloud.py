@@ -47,7 +47,9 @@ def mock():
 
 @pytest.fixture
 async def cloud():
-    async with Maxun(api_key="k", base_url=BASE, cloud=True) as m:
+    # BASE is localhost (self-hosted); mark the client as Cloud, as a maxun.dev base URL would.
+    async with Maxun(api_key="k", base_url=BASE) as m:
+        m.client.is_cloud = True
         yield m
 
 
@@ -60,38 +62,22 @@ async def self_hosted():
 # ---------- detection ----------
 
 def test_default_and_maxun_dev_hosts_are_cloud(monkeypatch):
-    monkeypatch.delenv("MAXUN_CLOUD", raising=False)
     monkeypatch.delenv("MAXUN_BASE_URL", raising=False)
-    assert Config(api_key="k").cloud is True
-    assert Config(api_key="k", base_url="https://eu.maxun.dev/api/sdk").cloud is True
-    assert Config(api_key="k", base_url="http://localhost:8080/api/sdk").cloud is False
-    assert Config(api_key="k", base_url="https://maxun.dev.evil.com/api/sdk").cloud is False
+    assert is_cloud_url(Config(api_key="k").base_url) is True
+    assert is_cloud_url("https://eu.maxun.dev/api/sdk") is True
+    assert is_cloud_url("http://localhost:8080/api/sdk") is False
+    assert is_cloud_url("https://maxun.dev.evil.com/api/sdk") is False
     assert is_cloud_url("not a url") is False
 
 
-def test_cloud_option_and_env_override_detection(monkeypatch):
-    monkeypatch.delenv("MAXUN_BASE_URL", raising=False)
-    monkeypatch.delenv("MAXUN_CLOUD", raising=False)
-    assert Config(api_key="k", base_url="https://scraper.example.com/api/sdk", cloud=True).cloud is True
-    assert Config(api_key="k", cloud=False).cloud is False
-    monkeypatch.setenv("MAXUN_CLOUD", "true")
-    assert Config(api_key="k", base_url="http://localhost:8080/api/sdk").cloud is True
-    monkeypatch.setenv("MAXUN_CLOUD", "0")
-    assert Config(api_key="k").cloud is False
-    assert Config(api_key="k", cloud=True).cloud is True
-    monkeypatch.setenv("MAXUN_CLOUD", "maybe")
-    with pytest.raises(ValueError, match="MAXUN_CLOUD must be true or false"):
-        Config(api_key="k")
-    monkeypatch.delenv("MAXUN_CLOUD")
-    with pytest.raises(TypeError, match="cloud must be True or False"):
-        Config(api_key="k", cloud="yes")  # type: ignore[arg-type]
-
-
-async def test_client_reports_cloud():
-    client = Client(Config(api_key="k", base_url=BASE, cloud=True))
-    assert client.is_cloud is True
-    assert "is_cloud=True" in repr(client)
+async def test_base_url_decides():
+    client = Client(Config(api_key="k", base_url=BASE))
+    assert client.is_cloud is False
+    assert repr(client) == f"Client(base_url={BASE + '/'!r})"
     await client.close()
+    cloud_client = Client(Config(api_key="k", base_url="https://app.maxun.dev/api/sdk/"))
+    assert cloud_client.is_cloud is True
+    await cloud_client.close()
 
 
 # ---------- cloud-only features on a self-hosted server ----------

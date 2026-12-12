@@ -16,6 +16,7 @@ from ._utils import document_form_parts, get_field, is_document_url, to_payload,
 from .llm_options import build_llm_payload
 from .types import (
     CloudOnlyError,
+    is_cloud_url,
     WEBHOOK_EVENTS,
     AuthenticationError,
     Config,
@@ -166,8 +167,8 @@ class Client:
         self.config = config
         self.api_key = config.api_key
         self.base_url = config.base_url
-        #: True when this client talks to Maxun Cloud (see ``Config.cloud``).
-        self.is_cloud: bool = bool(config.cloud)
+        #: True when ``base_url`` is Maxun Cloud (the default, or any maxun.dev host).
+        self.is_cloud: bool = is_cloud_url(self.base_url or "")
 
         headers = {"x-api-key": self.api_key}
         if config.team_id:
@@ -177,7 +178,7 @@ class Client:
         self.client = httpx.AsyncClient(base_url=self.base_url, headers=headers, timeout=config.timeout)
 
     def __repr__(self) -> str:
-        return f"Client(base_url={self.base_url!r}, is_cloud={self.is_cloud!r})"
+        return f"Client(base_url={self.base_url!r})"
 
     def require_cloud(self, feature: str) -> None:
         """Raise :class:`CloudOnlyError` for ``feature`` unless this client points at Maxun Cloud."""

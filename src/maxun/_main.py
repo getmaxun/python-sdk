@@ -55,12 +55,9 @@ class Maxun:
         team_id: Optional[str] = None,
         timeout: float = 30.0,
         *,
-        cloud: Optional[bool] = None,
         config: Optional[Config] = None,
     ):
-        self.config = config or Config(
-            api_key=api_key, base_url=base_url, team_id=team_id, timeout=timeout, cloud=cloud
-        )
+        self.config = config or Config(api_key=api_key, base_url=base_url, team_id=team_id, timeout=timeout)
         self.client = Client(self.config)
         self.scrape = Scrape(client=self.client)
         self.crawl = Crawl(client=self.client)
@@ -204,14 +201,13 @@ class MaxunSync:
         team_id: Optional[str] = None,
         timeout: float = 30.0,
         *,
-        cloud: Optional[bool] = None,
         config: Optional[Config] = None,
     ):
         self._runner = _LoopThread()
         try:
             # The async client must be created on the loop that will use it.
             self._async = self._runner.run(
-                _create(api_key=api_key, base_url=base_url, team_id=team_id, timeout=timeout, cloud=cloud, config=config)
+                _create(api_key=api_key, base_url=base_url, team_id=team_id, timeout=timeout, config=config)
             )
         except BaseException:
             self._runner.stop()

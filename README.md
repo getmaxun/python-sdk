@@ -61,16 +61,7 @@ The SDK connects to Maxun Cloud by default. For a self-hosted instance, set `MAX
 maxun = Maxun(api_key="your-api-key", base_url="http://localhost:8080/api/sdk/")
 ```
 
-### Maxun Cloud and self-hosted
-
-A few features exist only on Maxun Cloud (see [Cloud-only features](#cloud-only-features)). The SDK decides whether it is talking to Maxun Cloud from the `cloud` argument, then the `MAXUN_CLOUD` environment variable (`true`/`false`), and otherwise from the base URL: `app.maxun.dev` (the default) or any other `maxun.dev` host is Cloud, anything else is self-hosted. `maxun.client.is_cloud` (and `maxun.config.cloud`) shows the result.
-
-```python
-# Maxun Cloud reached through your own hostname or proxy:
-maxun = Maxun(api_key="your-api-key", base_url="https://maxun-proxy.example.com/api/sdk/", cloud=True)
-```
-
-On a self-hosted server a cloud-only feature raises `CloudOnlyError` (a `MaxunError`, with `.feature` naming it) before any request is sent, instead of the server silently ignoring it.
+A few features exist only on Maxun Cloud (see [Cloud-only features](#cloud-only-features)). On a self-hosted server a cloud-only feature raises `CloudOnlyError` (a `MaxunError`, with `.feature` naming it) before any request is sent, instead of the server silently ignoring it.
 
 `Maxun` keeps one connection open. Use it with `async with` (as above), or call `await maxun.close()` when you are done.
 

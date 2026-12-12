@@ -52,7 +52,9 @@ def mock():
 
 @pytest.fixture
 async def cloud_maxun():
-    async with Maxun(api_key="k", base_url=BASE, cloud=True) as m:
+    # BASE is localhost (self-hosted); mark the client as Cloud, as a maxun.dev base URL would.
+    async with Maxun(api_key="k", base_url=BASE) as m:
+        m.client.is_cloud = True
         yield m
 
 
