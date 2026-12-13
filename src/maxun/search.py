@@ -1,12 +1,26 @@
+import dataclasses
 from typing import Any, Dict, List, Optional, Union
 
 from ._naming import check_name, check_no_extra
+from ._page_options import build_page_options, pop_page_options
 from ._resource import Resource
-from ._utils import to_payload, warn
+from ._utils import check_concurrency, to_payload, warn
 from .llm_options import build_llm_payload
 from .robot import Robot
 from .scrape import check_formats
-from .types import Format, LLMProvider, SearchConfig, SearchMode, SearchTimeRange
+from .types import Format, LLMProvider, PageOptions, SearchConfig, SearchMode, SearchTimeRange
+
+
+def _check_code(value: Any, name: str, example: str) -> Optional[str]:
+    """Country and language codes are two letters, sent lowercase."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a two-letter code string, e.g. {example!r}.")
+    code = value.strip().lower()
+    if len(code) != 2 or not code.isascii() or not code.isalpha():
+        raise ValueError(f"{name} must be a two-letter code, e.g. {example!r}; got {value!r}.")
+    return code
 
 
 class Search(Resource):
@@ -23,6 +37,8 @@ class Search(Resource):
         llm_model: Optional[str] = None,
         llm_api_key: Optional[str] = None,
         llm_base_url: Optional[str] = None,
+        page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
+        monitor: Optional[bool] = None,
     ) -> Robot:
         """Create a search robot. Run it with ``await robot.run()`` and read
         ``result.search_data``.
@@ -33,31 +49,68 @@ class Search(Resource):
         :param formats: What to capture from each result in scrape mode.
             Defaults to ["markdown"].
         :param llm_*: Self-hosted Maxun only, needed for the ``summary`` format.
+        :param page_options: A :class:`PageOptions` or dict applied to every
+            scraped result (scrape mode). Overrides ``search_config.page_options``.
+        :param monitor: Maxun Cloud only. Compare every run with the previous
+            one; read ``result.changed_pages``.
+
+        ``country``, ``lang`` and ``concurrency`` are Maxun Cloud only.
         """
         if isinstance(search_config, str):
             search_config = SearchConfig(query=search_config)
         if not search_config:
             raise ValueError("search_config is required")
 
+        if isinstance(search_config, dict):
+            config = dict(search_config)
+        else:
+            config = {f.name: getattr(search_config, f.name) for f in dataclasses.fields(search_config)}
+        config_page_options = pop_page_options(config)
         defaults = to_payload(SearchConfig(query=""))
-        payload = {**defaults, **to_payload(search_config)}
+        payload = {**defaults, **to_payload(config)}
         if not payload.get("query"):
             raise ValueError("A search query is required")
         if payload.get("mode") not in ("discover", "scrape"):
             raise ValueError('mode must be "discover" or "scrape"')
 
+        filters = dict(payload.get("filters") or {})
         time_range = payload.pop("timeRange", None)
         if time_range:
-            payload["filters"] = {**(payload.get("filters") or {}), "timeRange": time_range}
+            filters["timeRange"] = time_range
+        for key, example in (("country", "us"), ("lang", "en")):
+            value = payload.pop(key, None)
+            if value is None:
+                value = filters.get(key)
+            code = _check_code(value, key, example)
+            if code:
+                filters[key] = code
+            else:
+                filters.pop(key, None)
+        if filters:
+            payload["filters"] = filters
+        else:
+            payload.pop("filters", None)
 
+        scrape_options = build_page_options(
+            page_options if page_options is not None else config_page_options, allow_mobile=False
+        )
+        if scrape_options:
+            payload["scrapeOptions"] = scrape_options
+
+        check_concurrency(payload.get("concurrency"))
+        if payload.get("concurrency") is not None and payload["mode"] == "discover":
+            warn('concurrency only applies in mode="scrape"; a discover search does not open the results.')
         if formats and payload["mode"] == "discover":
             warn('formats only apply in mode="scrape"; a discover search returns result links only. Pass mode="scrape" to scrape each result.')
+        if scrape_options and payload["mode"] == "discover":
+            warn('page_options only apply in mode="scrape"; a discover search does not open the results. Pass mode="scrape" to scrape each result.')
 
         robot_data = await self.client.create_search_robot(
             {
                 "name": name,
                 "searchConfig": payload,
                 **({"formats": check_formats(formats)} if formats else {}),
+                **({"monitor": bool(monitor)} if monitor is not None else {}),
                 **build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url),
             }
         )
@@ -71,11 +124,16 @@ class Search(Resource):
         mode: SearchMode = "discover",
         limit: int = 10,
         time_range: Optional[SearchTimeRange] = None,
+        country: Optional[str] = None,
+        lang: Optional[str] = None,
         formats: Optional[List[Format]] = None,
         llm_provider: Optional[LLMProvider] = None,
         llm_model: Optional[str] = None,
         llm_api_key: Optional[str] = None,
         llm_base_url: Optional[str] = None,
+        page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
+        concurrency: Optional[int] = None,
+        monitor: Optional[bool] = None,
     ) -> Robot:
         """Create a search robot::
 
@@ -87,16 +145,28 @@ class Search(Resource):
             ``"scrape"`` also opens and scrapes every result.
         :param limit: Number of results.
         :param time_range: ``"day"``, ``"week"``, ``"month"`` or ``"year"``.
+        :param country: Maxun Cloud only. Search region, an ISO 3166-1 alpha-2 code such as ``"us"`` or ``"de"``.
+        :param lang: Maxun Cloud only. Search language, an ISO 639-1 code such as ``"en"``.
         :param formats: What to capture from each result in scrape mode. Defaults to ["markdown"].
         :param llm_*: Self-hosted Maxun only, needed for the ``summary`` format.
+        :param page_options: A :class:`PageOptions` or dict applied to every
+            scraped result (scrape mode only).
+        :param concurrency: Scrape mode: results scraped in parallel, 1-10
+            (server default 3). Runs use at most your plan's limit (None 1,
+            Trial 2, Pay as you go 3, Starter 3, Growth 5, Pro 8, Elite 10);
+            higher values are lowered, not rejected. Maxun Cloud only.
+        :param monitor: Maxun Cloud only. Compare every run with the previous one.
         """
         call = "maxun.search(name, query, ...)"
         check_no_extra(args, call)
         name = check_name(name, call)
         if not isinstance(query, str) or not query.strip():
             raise ValueError("maxun.search(name, query, ...) needs a search query, e.g. maxun.search('AI news', 'AI model releases').")
-        config = SearchConfig(query=query.strip(), mode=mode, limit=limit, time_range=time_range)
+        config = SearchConfig(
+            query=query.strip(), mode=mode, limit=limit, time_range=time_range, country=country, lang=lang,
+            concurrency=check_concurrency(concurrency),
+        )
         return await self.create(
             name, config, formats=formats, llm_provider=llm_provider, llm_model=llm_model,
-            llm_api_key=llm_api_key, llm_base_url=llm_base_url,
+            llm_api_key=llm_api_key, llm_base_url=llm_base_url, page_options=page_options, monitor=monitor,
         )

@@ -126,3 +126,17 @@ def previous_successful_run(runs: List[dict], run_id: str) -> Optional[dict]:
     index = next((i for i, r in enumerate(runs) if r.get("runId") == run_id), None)
     older = runs[index + 1:] if index is not None else runs
     return next((r for r in older if r.get("status") == "success" and r.get("runId") != run_id), None)
+
+
+def changed_pages_from(changes: Any) -> Dict[str, List[str]]:
+    """Turn Maxun Cloud's per-page changes (``crawlChanges``) into
+    ``{"added", "removed", "changed"}`` URL lists."""
+    pages: Dict[str, List[str]] = {"added": [], "removed": [], "changed": []}
+    for change in changes or []:
+        if not isinstance(change, dict) or not isinstance(change.get("url"), str):
+            continue
+        status = change.get("status")
+        key = "added" if status == "added" else "removed" if status == "removed" else "changed"
+        if change["url"] not in pages[key]:
+            pages[key].append(change["url"])
+    return pages
