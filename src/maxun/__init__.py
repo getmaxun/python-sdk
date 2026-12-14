@@ -8,6 +8,7 @@ Start here::
 """
 
 from ._main import Maxun, MaxunSync, Robots
+from .batch_scrape import BatchScrape, verify_webhook_signature
 from .client import Client
 from .crawl import Crawl
 from .documents import Documents
@@ -35,7 +36,7 @@ from .llms import (
 __version__ = "0.1.0"
 
 __all__ = [
-    "Maxun", "MaxunSync", "Robots", "Client", "Crawl", "Documents", "Extract",
+    "Maxun", "MaxunSync", "Robots", "BatchScrape", "verify_webhook_signature", "Client", "Crawl", "Documents", "Extract",
     "Robot", "RunResult", "Scrape", "Search", "ExtractBuilder", "WorkflowBuilder",
     "create_llm_provider", "BaseLLMProvider", "AnthropicProvider", "OpenAIProvider",
     "OllamaProvider", "LLMConfig", "LLMMessage", "LLMResponse",

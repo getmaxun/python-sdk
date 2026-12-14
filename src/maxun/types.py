@@ -20,6 +20,10 @@ __all__ = [
     "MaxunError", "AuthenticationError", "NotFoundError", "ConflictError",
     "ValidationError", "RunFailedError", "CloudOnlyError", "CrawlPageChange",
     "DEFAULT_BASE_URL", "WEBHOOK_EVENTS", "CLOUD_HOST_SUFFIX", "is_cloud_url",
+    "BatchScrapeStatus", "BatchScrapeWebhookEvent", "BatchScrapeWebhook", "BatchScrapeStartResult",
+    "BatchScrapeDocument", "BatchScrapeStatusPage", "BatchScrapeJob", "BatchScrapeError",
+    "BatchScrapeErrors", "BatchScrapeCancelResult", "BatchScrapeData", "BATCH_SCRAPE_WEBHOOK_EVENTS",
+    "BATCH_SCRAPE_MAX_URLS",
 ]
 
 # Older option classes. Every method now takes plain keyword arguments; these
@@ -33,7 +37,8 @@ DEPRECATED_CLASSES = (
 # Literals
 # ======================
 
-RobotType = Literal["extract", "scrape", "crawl", "search", "doc-extract", "doc-parse"]
+# ``batch-scrape`` robots are made by ``maxun.start_batch_scrape()`` (hidden) or the dashboard.
+RobotType = Literal["extract", "scrape", "crawl", "search", "doc-extract", "doc-parse", "batch-scrape"]
 RobotMode = Literal["normal", "bulk"]
 Format = Literal[
     "markdown", "html", "rawHtml", "text", "links", "summary", "screenshot-visible", "screenshot-fullpage"
@@ -471,3 +476,140 @@ class RunFailedError(MaxunError):
         if not code and self.run and isinstance(self.run.get("error"), dict):
             code = self.run["error"].get("code")
         self.code: Optional[str] = code or None
+
+
+# ======================
+# Batch scrape (Maxun Cloud only)
+# ======================
+
+#: The state of a batch scrape job; ``scraping`` until it ends.
+BatchScrapeStatus = Literal["scraping", "completed", "failed", "cancelled"]
+#: Batch scrape webhook events (sent as ``batch_scrape.<event>``).
+BatchScrapeWebhookEvent = Literal["started", "page", "completed", "failed"]
+BATCH_SCRAPE_WEBHOOK_EVENTS = ("started", "page", "completed", "failed")
+#: Most (unique) URLs in one batch.
+BATCH_SCRAPE_MAX_URLS = 1000
+
+
+@dataclass
+class BatchScrapeWebhook:
+    """Where Maxun POSTs batch scrape events.
+
+    Body: ``{"success", "type": "batch_scrape.<event>", "id", "webhookId",
+    "data", "error", "metadata"}``. Deliveries are signed with
+    ``X-Maxun-Signature: sha256=<hex>``, an HMAC-SHA256 of the raw body keyed by
+    ``secret`` (or by your API key when no secret is set); check it with
+    :func:`maxun.verify_webhook_signature`.
+
+    - ``headers``: extra headers sent with every delivery (not X-Maxun-*,
+      Content-Type, Content-Length, Host, ...).
+    - ``metadata``: echoed back in every delivery (at most 10KB as JSON).
+    - ``events``: any of started, page, completed, failed (default all).
+    - ``secret``: 16-256 characters.
+
+    A plain URL string or a dict with the same keys works too.
+    """
+
+    url: str
+    headers: Optional[Dict[str, str]] = None
+    metadata: Optional[Dict[str, Any]] = None
+    events: Optional[List[BatchScrapeWebhookEvent]] = None
+    secret: Optional[str] = field(default=None, repr=False)
+
+
+class BatchScrapeStartResult(TypedDict):
+    """What ``start_batch_scrape()`` returns. ``id`` is the job id."""
+
+    success: bool
+    id: str
+    url: str
+    robotId: str
+    invalidURLs: List[str]
+
+
+class BatchScrapeDocument(TypedDict, total=False):
+    """One scraped page: the requested formats plus ``metadata`` (``url``,
+    ``sourceURL``, ``statusCode``, ``index``, ``scrapedAt``, ``blocked``,
+    ``wordCount`` and the page's ``title``, ``description``, ``language``, ...)."""
+
+    markdown: str
+    html: str
+    rawHtml: str
+    text: str
+    links: List[str]
+    summary: str
+    screenshot: str
+    screenshotFullPage: str
+    metadata: Dict[str, Any]
+
+
+class BatchScrapeStatusPage(TypedDict, total=False):
+    """One page of a job's status, from ``get_batch_scrape_status()``.
+    ``next`` is present while there are more documents or the job is still running."""
+
+    success: bool
+    status: BatchScrapeStatus
+    total: int
+    completed: int
+    creditsUsed: int
+    expiresAt: Optional[str]
+    createdAt: Optional[str]
+    completedAt: Optional[str]
+    next: str
+    data: List[BatchScrapeDocument]
+
+
+class BatchScrapeJob(TypedDict, total=False):
+    """A job with every document: what ``batch_scrape()`` and
+    ``get_all_batch_scrape_data()`` return (``robotId`` and ``invalidURLs``
+    only from ``batch_scrape()``)."""
+
+    id: str
+    success: bool
+    status: BatchScrapeStatus
+    total: int
+    completed: int
+    creditsUsed: int
+    expiresAt: Optional[str]
+    createdAt: Optional[str]
+    completedAt: Optional[str]
+    data: List[BatchScrapeDocument]
+    robotId: str
+    invalidURLs: List[str]
+
+
+class BatchScrapeError(TypedDict, total=False):
+    """A URL that could not be scraped."""
+
+    index: int
+    url: str
+    error: str
+    errorCode: Optional[str]
+    statusCode: Optional[int]
+    timestamp: Optional[str]
+    skipped: bool
+    timedOut: bool
+    robotsBlocked: bool
+
+
+class BatchScrapeErrors(TypedDict):
+    """What ``get_batch_scrape_errors()`` returns."""
+
+    success: bool
+    errors: List[BatchScrapeError]
+    robotsBlocked: List[str]
+
+
+class BatchScrapeCancelResult(TypedDict):
+    """What ``cancel_batch_scrape()`` returns."""
+
+    success: bool
+    status: BatchScrapeStatus
+
+
+class BatchScrapeData(TypedDict):
+    """A batch scrape robot's run output, on ``result.batch_scrape_data``."""
+
+    data: List[BatchScrapeDocument]
+    errors: List[BatchScrapeError]
+    robotsBlocked: List[str]

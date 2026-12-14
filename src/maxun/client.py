@@ -237,6 +237,16 @@ class Client:
         body = response.json()
         return body.get("data") if isinstance(body, dict) else body
 
+    # ---------- batch scrape ----------
+
+    async def batch_scrape_request(self, method: str, path: str, **kwargs: Any) -> dict:
+        """Send one batch scrape request (``batch/scrape...``) and return the JSON body.
+        Maxun Cloud only. Used by :class:`maxun.BatchScrape`; call
+        ``maxun.start_batch_scrape()`` and friends instead."""
+        self.require_cloud("Batch scrape")
+        body = await self._request(method, path, **kwargs)
+        return body if isinstance(body, dict) else {}
+
     # ---------- account ----------
 
     async def get_status(self) -> dict:

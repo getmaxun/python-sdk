@@ -7,6 +7,7 @@ import threading
 from typing import Any, List, Optional
 
 from ._resource import Resource
+from .batch_scrape import BATCH_SCRAPE_METHODS, BatchScrape, BatchScrapeMethods
 from .builders.extract_builder import ExtractBuilder
 from .client import Client
 from .crawl import Crawl
@@ -36,7 +37,7 @@ class Robots(Resource):
         raise NotFoundError(f'No robot named "{name}"', 404)
 
 
-class Maxun:
+class Maxun(BatchScrapeMethods):
     """One connection to Maxun with every feature on it::
 
         async with Maxun() as maxun:          # reads MAXUN_API_KEY / MAXUN_BASE_URL
@@ -46,6 +47,11 @@ class Maxun:
 
     Arguments left out are read from ``MAXUN_API_KEY``, ``MAXUN_BASE_URL`` and
     ``MAXUN_TEAM_ID``.
+
+    Batch scrape (Maxun Cloud only) is on ``maxun`` itself:
+    ``batch_scrape()``, ``start_batch_scrape()``, ``get_batch_scrape_status()``,
+    ``get_all_batch_scrape_data()``, ``get_batch_scrape_errors()``,
+    ``cancel_batch_scrape()`` and ``wait_for_batch_scrape()`` (also as ``maxun.batch``).
     """
 
     def __init__(
@@ -65,6 +71,7 @@ class Maxun:
         self.extract = Extract(client=self.client)
         self.documents = Documents(client=self.client)
         self.robots = Robots(client=self.client)
+        self.batch = BatchScrape(client=self.client)
 
     async def status(self) -> dict:
         """Account info for this API key."""
@@ -104,7 +111,7 @@ class _LoopThread:
             self.loop.close()
 
 
-_WRAP_TYPES = (Robot, Resource, ExtractBuilder)
+_WRAP_TYPES = (Robot, Resource, ExtractBuilder, BatchScrape)
 
 
 class _SyncProxy:
@@ -212,8 +219,11 @@ class MaxunSync:
         except BaseException:
             self._runner.stop()
             raise
-        for name in ("scrape", "crawl", "search", "extract", "documents", "robots"):
+        for name in ("scrape", "crawl", "search", "extract", "documents", "robots", "batch"):
             setattr(self, name, _SyncProxy(getattr(self._async, name), self._runner))
+        # Batch scrape (Maxun Cloud only), blocking: maxun.batch_scrape(urls, ...) etc.
+        for name in BATCH_SCRAPE_METHODS:
+            setattr(self, name, getattr(self.batch, name))
         self.config = self._async.config
 
     def status(self) -> dict:

@@ -291,6 +291,7 @@ _RESULT_FIELDS = (
     ("searchData", "searchData"),
     ("smartQueryResult", "promptResult"),
     ("documentData", "documentData"),
+    ("batchScrapeData", "batchScrapeData"),
 )
 
 
@@ -345,6 +346,7 @@ class RunResult(dict):
     - ``search_data`` - search results (dict)
     - ``smart_query_result`` - the LLM's answer to a Smart Query
     - ``document_data`` - data pulled from a file by a document-extract robot
+    - ``batch_scrape_data`` - batch scrape robots: ``{"data", "errors", "robotsBlocked"}``
     - ``screenshots`` - screenshots taken during the run
     - ``has_changes``, ``changed_formats``, ``changed_pages`` - monitoring results
     - ``is_truncated``, ``notices`` - whether (and why) an extraction step
@@ -436,6 +438,20 @@ class RunResult(dict):
     @property
     def document_data(self) -> Any:
         return self.data.get("documentData")
+
+    @property
+    def batch_scrape_data(self) -> Optional[Dict[str, Any]]:
+        """Batch scrape robots (Maxun Cloud): ``{"data", "errors", "robotsBlocked"}``,
+        the same documents and errors as the batch scrape status and errors
+        calls. ``None`` for every other robot."""
+        value = self.data.get("batchScrapeData")
+        if not isinstance(value, dict):
+            return None
+        return {
+            "data": list(value.get("data") or []),
+            "errors": list(value.get("errors") or []),
+            "robotsBlocked": list(value.get("robotsBlocked") or []),
+        }
 
     @property
     def screenshots(self) -> List[Any]:

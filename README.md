@@ -163,6 +163,55 @@ robot = await maxun.search("AI news", "AI model releases", mode="scrape", concur
 
 `concurrency` must be a whole number of at least 1 (otherwise `ValueError`). Runs use at most your plan's limit (None 1, Trial 2, Pay as you go 3, Starter 3, Growth 5, Pro 8, Elite 10): a higher value is lowered, not rejected. For search it only applies with `mode="scrape"` and is Maxun Cloud only, as is search monitoring (`maxun.search(..., monitor=True)`, then `result.changed_pages`). External links are still bounded by `limit`, `max_depth` and robots.txt.
 
+## Batch scrape
+
+Maxun Cloud only. Scrape up to 1000 URLs in one job and wait for every page:
+
+```python
+job = await maxun.batch_scrape(
+    ["https://example.com/a", "https://example.com/b"],
+    formats=["markdown", "links"],        # also html, rawHtml, text, summary, screenshot-visible, screenshot-fullpage
+    scrape_options={"only_main_content": True, "mobile": False, "wait_for": 500},
+    concurrency=5,                        # 1-10 (alias max_concurrency), lowered to your plan's limit
+    respect_robots=True,                  # skip URLs robots.txt disallows (default False)
+    ignore_invalid_urls=True,             # drop bad URLs and report them in invalidURLs (default True)
+    name="Product pages",
+    webhook={"url": "https://example.com/hooks/maxun", "events": ["page", "completed"], "secret": HOOK_SECRET},
+    poll_interval=2,                      # seconds between status checks
+    timeout=600,                          # optional; by default waits until the job ends
+)
+print(job["status"], job["completed"], "/", job["total"], "credits:", job["creditsUsed"])
+for doc in job["data"]:
+    print(doc["metadata"]["url"], doc["metadata"]["statusCode"], len(doc.get("markdown") or ""))
+```
+
+Or start a job and check on it yourself:
+
+```python
+started = await maxun.start_batch_scrape(urls, formats=["markdown"])
+job_id = started["id"]                                            # started["invalidURLs"] lists dropped URLs
+page = await maxun.get_batch_scrape_status(job_id, skip=0, limit=100)  # one page; page["next"] is the next one
+everything = await maxun.get_all_batch_scrape_data(job_id)       # follows next for you
+failed = await maxun.get_batch_scrape_errors(job_id)             # {"errors": [...], "robotsBlocked": [...]}
+await maxun.cancel_batch_scrape(job_id)                          # ConflictError if it already ended
+```
+
+`MaxunSync` has the same methods without `await`, and `maxun.batch` (or `BatchScrape(Config(...))` on its own) has them too. `status` is `scraping`, `completed`, `failed` or `cancelled`. Each document has the requested formats (`markdown`, `html`, `rawHtml`, `text`, `links`, `summary`, `screenshot`, `screenshotFullPage`) and `metadata` (`url`, `sourceURL`, `statusCode`, `index`, `scrapedAt`, `title`, ...). A page is billed 1 credit only when it loaded; errors, skipped and robots.txt URLs, HTTP errors and bot walls are free. The SDK checks the request before sending it (at most 1000 unique URLs, `concurrency` 1-10, webhook `events` a subset of `started`, `page`, `completed`, `failed`, `secret` 16-256 characters). A batch scrape robot's `robot.run()` result has the same documents in `result.batch_scrape_data` (`{"data", "errors", "robotsBlocked"}`).
+
+Webhook deliveries (`batch_scrape.started`, `.page`, `.completed`, `.failed`) are signed with `X-Maxun-Signature: sha256=<hex>`, an HMAC-SHA256 of the raw body keyed by the webhook `secret` (or your API key when no secret is set). Check it against the raw body, before parsing:
+
+```python
+from maxun import verify_webhook_signature
+
+@app.post("/hooks/maxun")
+async def maxun_hook(request: Request):
+    body = await request.body()
+    if not verify_webhook_signature(body, request.headers.get("X-Maxun-Signature"), HOOK_SECRET):
+        raise HTTPException(status_code=401)
+    event = json.loads(body)
+    print(event["type"], event["id"])
+```
+
 ## Page metadata
 
 Scrape results have `result.metadata`, and every crawl page and scraped search result has `page["metadata"]`, with what the browser saw: `{"statusCode", "finalUrl", "title", "description", "language"}` (all but `finalUrl` may be `None`). A page that answers with HTTP 400 or higher keeps whatever content it returned and adds a notice with `stopReason` `"http_error"`.
@@ -216,6 +265,7 @@ Everything else in this README works on both Maxun Cloud and self-hosted Maxun (
 | Documents from a URL | `maxun.documents.extract/parse(name, "https://...")`, `robot.run(document_url=...)` |
 | Replacing a robot's document | `robot.replace_document(file)` |
 | Custom JSON Schema | `schema=` in `maxun.extract(...)` and `maxun.documents.extract(...)` |
+| Batch scrape | `maxun.batch_scrape()`, `start_batch_scrape()`, `get_batch_scrape_status()`, `get_all_batch_scrape_data()`, `get_batch_scrape_errors()`, `cancel_batch_scrape()`, `wait_for_batch_scrape()` |
 
 Some results are only filled in by Maxun Cloud and stay empty on self-hosted servers: `notices`/`is_truncated`, run error codes, `result.metadata` and `page["metadata"]`, and `result.crawl_changes` (per-page changes of monitored crawl and search robots; crawl `changed_pages` is computed by the SDK when the server does not compare crawls). Maxun Cloud does not apply `smart_queries` passed to `robot.run()` (the SDK warns); set them on the robot instead.
 
@@ -227,7 +277,7 @@ Every API error is a `MaxunError` with `.status_code` and `.details`. More speci
 |---|---|
 | `AuthenticationError` | The API key is missing or invalid |
 | `NotFoundError` | The robot or run does not exist |
-| `ConflictError` | A robot with that name already exists with different settings |
+| `ConflictError` | A robot with that name already exists with different settings, or a batch scrape job to cancel already ended |
 | `ValidationError` | Maxun rejected the input |
 | `RunFailedError` | A run failed or was aborted; `.code` says why |
 | `CloudOnlyError` | A Maxun Cloud only feature was used against a self-hosted server (nothing was sent) |
