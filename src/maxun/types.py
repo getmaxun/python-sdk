@@ -528,9 +528,15 @@ class BatchScrapeStartResult(TypedDict):
 
 
 class BatchScrapeDocument(TypedDict, total=False):
-    """One scraped page: the requested formats plus ``metadata`` (``url``,
-    ``sourceURL``, ``statusCode``, ``index``, ``scrapedAt``, ``blocked``,
-    ``wordCount`` and the page's ``title``, ``description``, ``language``, ...)."""
+    """One scraped page: the requested formats plus ``metadata``:
+    ``url`` (final URL), ``sourceURL`` (as submitted),
+    ``finalUrl``, ``scrapeId``, ``statusCode``, ``contentType``, ``proxyUsed``
+    (``basic`` or ``stealth``), ``cacheState`` (always ``miss``; no
+    ``cachedAt``), ``creditsUsed`` (for this page), ``index``, ``scrapedAt``,
+    ``blocked``, ``wordCount``, ``title``, ``description``, ``language``,
+    ``favicon``, the og aliases ``ogTitle``/``ogDescription``/``ogUrl``/
+    ``ogImage``/``ogSiteName``/``ogLocale``/..., and every ``<meta>`` tag of
+    the page keyed as on the page (``og:title``, ``twitter:card``, ...)."""
 
     markdown: str
     html: str
@@ -545,7 +551,8 @@ class BatchScrapeDocument(TypedDict, total=False):
 
 class BatchScrapeStatusPage(TypedDict, total=False):
     """One page of a job's status, from ``get_batch_scrape_status()``.
-    ``next`` is present while there are more documents or the job is still running."""
+    ``next`` is present while there are more documents or the job is still running;
+    ``duration`` (seconds) once the job has ended."""
 
     success: bool
     status: BatchScrapeStatus
@@ -555,6 +562,7 @@ class BatchScrapeStatusPage(TypedDict, total=False):
     expiresAt: Optional[str]
     createdAt: Optional[str]
     completedAt: Optional[str]
+    duration: float
     next: str
     data: List[BatchScrapeDocument]
 
@@ -573,6 +581,7 @@ class BatchScrapeJob(TypedDict, total=False):
     expiresAt: Optional[str]
     createdAt: Optional[str]
     completedAt: Optional[str]
+    duration: float
     data: List[BatchScrapeDocument]
     robotId: str
     invalidURLs: List[str]
