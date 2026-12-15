@@ -37,7 +37,7 @@ DEPRECATED_CLASSES = (
 # Literals
 # ======================
 
-# ``batch-scrape`` robots are made by ``maxun.start_batch_scrape()`` (hidden) or the dashboard.
+# ``batch-scrape`` robots are made by ``maxun.start_batch_scrape()`` (one robot per call) or the dashboard.
 RobotType = Literal["extract", "scrape", "crawl", "search", "doc-extract", "doc-parse", "batch-scrape"]
 RobotMode = Literal["normal", "bulk"]
 Format = Literal[
