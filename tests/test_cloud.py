@@ -131,6 +131,42 @@ async def test_json_schema(mock, self_hosted):
     assert not llm.called and not doc.called
 
 
+async def test_json_format_and_pdf_options(mock, self_hosted):
+    routes = [mock.post(p).respond(201, json={"data": robot_record()}) for p in ("robots", "crawl", "search")]
+    json_options = {"prompt": "prices"}
+    for call in (
+        lambda: self_hosted.scrape("P", "https://e.com", formats=["json"], json_options=json_options),
+        lambda: self_hosted.scrape("P", "https://e.com", formats=["json"]),
+        lambda: self_hosted.scrape("P", "https://e.com", json_options=json_options),
+        lambda: self_hosted.crawl("C", "https://e.com", formats=["json"], json_options=json_options),
+        lambda: self_hosted.search("S", "q", mode="scrape", formats=["json"], json_options=json_options),
+        lambda: self_hosted.client.create_robot({"meta": {"name": "P", "type": "scrape", "formats": ["json"]}}),
+    ):
+        with pytest.raises(CloudOnlyError, match="JSON format"):
+            await call()
+    for call in (
+        lambda: self_hosted.scrape("P", "https://e.com", page_options={"parse_pdf": False}),
+        lambda: self_hosted.crawl("C", "https://e.com", page_options={"parse_pdf": True}),
+        lambda: self_hosted.search("S", "q", mode="scrape", page_options={"max_pdf_pages": 5}),
+    ):
+        with pytest.raises(CloudOnlyError, match="PDF options"):
+            await call()
+
+    mock.get("robots/r1").respond(json={"data": robot_record("r1", "scrape")})
+    execute = mock.post("robots/r1/execute").respond(json={"data": RUN_RESULT})
+    put = mock.put("robots/r1").respond(json={"data": robot_record("r1", "scrape")})
+    robot = await self_hosted.robots.get("r1")
+    with pytest.raises(CloudOnlyError, match="JSON format"):
+        await robot.run(formats=["json"])
+    with pytest.raises(CloudOnlyError, match="JSON format"):
+        await robot.run(json_options=json_options)
+    with pytest.raises(CloudOnlyError, match="JSON format"):
+        await robot.set_json_options(json_options)
+    with pytest.raises(CloudOnlyError, match="PDF options"):
+        await robot.set_page_options({"max_pdf_pages": 2})
+    assert not any(r.called for r in routes) and not execute.called and not put.called
+
+
 async def test_shared_features_are_not_gated(mock, self_hosted):
     crawl = mock.post("crawl").respond(201, json={"data": robot_record("c1", "crawl")})
     search = mock.post("search").respond(201, json={"data": robot_record("s1", "search")})

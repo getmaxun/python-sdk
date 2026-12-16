@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional, Union
 
 import httpx
 
+from ._json_options import check_json_options
+from ._page_options import require_pdf_cloud
 from ._utils import document_form_parts, get_field, is_document_url, to_payload, warn
 from .llm_options import build_llm_payload
 from .types import (
@@ -146,6 +148,14 @@ def check_search_cloud_only(client: "Client", config: Any) -> None:
         client.require_cloud("Search concurrency")
 
 
+def _check_cloud_formats(client: "Client", formats: Any, json_options: Any, scrape_options: Any) -> None:
+    """The "json" format and the PDF page options are Maxun Cloud only."""
+    if (isinstance(formats, (list, tuple)) and "json" in formats) or json_options is not None:
+        client.require_cloud('JSON format (formats=["json"])')
+    if isinstance(scrape_options, dict):
+        require_pdf_cloud(client, scrape_options)
+
+
 def _with_output_formats(config: Any, formats: Optional[List[str]]) -> Any:
     """Maxun Cloud reads crawl and search formats from the config's
     ``outputFormats`` and ignores the top-level ``formats`` that self-hosted
@@ -269,6 +279,7 @@ class Client:
         monitor = meta.pop("monitor", None)
         robot_type = meta.pop("robotType", None) or meta.get("type")
         meta["type"] = robot_type
+        _check_cloud_formats(self, meta.get("formats"), meta.get("jsonOptions"), meta.get("scrapeOptions"))
         if monitor is not None:
             meta["compareRuns"] = bool(monitor)
         payload = {**workflow_file, "meta": meta}
@@ -326,7 +337,13 @@ class Client:
         body: Dict[str, Any] = {}
         formats = get_field(options, "formats")
         if formats:
+            if "json" in formats:
+                self.require_cloud('JSON format (formats=["json"])')
             body["formats"] = list(formats)
+        json_options = get_field(options, "json_options", "jsonOptions")
+        if json_options is not None:
+            self.require_cloud("JSON format (json_options)")
+            body["jsonOptions"] = check_json_options(json_options, "json_options")
         prompt = get_field(options, "smart_queries", "smartQueries", "prompt_instructions", "promptInstructions")
         if prompt:
             if self.is_cloud:
@@ -434,13 +451,18 @@ class Client:
         # only from crawlConfig.outputFormats, so they are always sent.
         formats = list(payload.get("formats") or ["markdown"])
         payload["formats"] = formats
-        payload["crawlConfig"] = _with_output_formats(payload.get("crawlConfig"), formats)
+        config = payload.get("crawlConfig")
+        if isinstance(config, dict):
+            _check_cloud_formats(self, formats, config.get("jsonOptions"), config.get("scrapeOptions"))
+        payload["crawlConfig"] = _with_output_formats(config, formats)
         return await self._data("POST", "crawl", json={"url": url, **payload}, timeout=120)
 
     async def create_search_robot(self, options: dict) -> dict:
         payload = dict(options)
         config = payload.get("searchConfig")
         check_search_cloud_only(self, config)
+        if isinstance(config, dict):
+            _check_cloud_formats(self, payload.get("formats"), config.get("jsonOptions"), config.get("scrapeOptions"))
         monitor = payload.pop("monitor", None)
         if monitor:
             self.require_cloud("Search monitoring (monitor)")

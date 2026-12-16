@@ -414,3 +414,71 @@ def test_signature_refuses_parsed_json_and_empty_secret():
         verify_webhook_signature(json.loads(BODY), sign(BODY), SECRET)
     with pytest.raises(TypeError, match="secret"):
         verify_webhook_signature(BODY, sign(BODY), "")
+
+
+# ---------- json format and PDF options ----------
+
+async def test_json_and_pdf_options_are_sent(mock, cloud):
+    route = mock.post("/batch/scrape").respond(200, json={"success": True, "id": JOB, "url": "u", "robotId": "rb1"})
+    schema = {"type": "object", "properties": {"title": {"type": "string"}}}
+    await cloud.start_batch_scrape(
+        ["https://a.com/r.pdf"], formats=["markdown", "json"],
+        json_options={"prompt": "  Title  ", "schema": schema},
+        scrape_options={"parse_pdf": True, "max_pdf_pages": 10},
+    )
+    assert sent(route) == {
+        "urls": ["https://a.com/r.pdf"], "formats": ["markdown", "json"],
+        "jsonOptions": {"prompt": "Title", "schema": schema},
+        "scrapeOptions": {"parsePdf": True, "maxPdfPages": 10},
+    }
+    await cloud.start_batch_scrape(["https://a.com"], scrape_options=ScrapePageOptions(parse_pdf=False))
+    assert sent(route)["scrapeOptions"] == {"parsePdf": False}
+
+
+async def test_pydantic_schema_is_converted(mock, cloud):
+    pydantic = pytest.importorskip("pydantic")
+
+    class Product(pydantic.BaseModel):
+        name: str
+        price: float
+
+    route = mock.post("/batch/scrape").respond(200, json={"success": True, "id": JOB, "url": "u", "robotId": "rb1"})
+    await cloud.start_batch_scrape(["https://a.com"], formats=["json"], json_options={"schema": Product})
+    schema = sent(route)["jsonOptions"]["schema"]
+    assert schema["type"] == "object" and set(schema["properties"]) == {"name", "price"}
+
+
+@pytest.mark.parametrize("kwargs, pattern", [
+    ({"formats": ["json"]}, "needs json_options"),
+    ({"formats": ["markdown"], "json_options": {"prompt": "x"}}, "only applies with the \"json\" format"),
+    ({"formats": ["json"], "json_options": {}}, "prompt"),
+    ({"formats": ["json"], "json_options": {"prompt": "x" * 5001}}, "5000"),
+    ({"formats": [{"type": "json"}]}, "json"),
+    ({"scrape_options": {"max_pdf_pages": 501}}, "max_pdf_pages"),
+    ({"scrape_options": {"parse_pdf": "yes"}}, "parse_pdf"),
+])
+async def test_json_and_pdf_refusals_send_nothing(mock, cloud, kwargs, pattern):
+    route = mock.post("/batch/scrape").respond(200, json={"success": True, "id": JOB, "url": "u", "robotId": "rb1"})
+    with pytest.raises((TypeError, ValueError), match=pattern):
+        await cloud.start_batch_scrape(["https://a.com"], **kwargs)
+    assert not route.called
+
+
+async def test_documents_and_errors_carry_json_and_pdf_fields(mock, cloud):
+    pdf_doc = {
+        "json": {"title": "Annual report"}, "warning": "PDF truncated: parsed 2 of 9 pages", "markdown": "# r",
+        "metadata": {"url": "https://e.com/r.pdf", "sourceURL": "https://e.com/r.pdf", "statusCode": 200, "index": 0,
+                     "scrapedAt": None, "contentType": "application/pdf", "numPages": 2, "totalPages": 9,
+                     "pdfOcr": False, "creditsUsed": 6},
+    }
+    mock.get(STATUS).mock(side_effect=paged_status([pdf_doc]))
+    job = await cloud.get_all_batch_scrape_data(JOB)
+    d = job["data"][0]
+    assert d["json"] == {"title": "Annual report"}
+    assert d["warning"].startswith("PDF truncated")
+    assert d["metadata"]["numPages"] == 2 and d["metadata"]["creditsUsed"] == 6
+    mock.get(f"{STATUS}/errors").respond(200, json={"errors": [
+        {"index": 1, "url": "https://e.com/x.pdf", "error": "encrypted", "errorCode": "PDF_ENCRYPTED",
+         "statusCode": None, "timestamp": None}], "robotsBlocked": []})
+    errs = await cloud.get_batch_scrape_errors(JOB)
+    assert errs["errors"][0]["errorCode"] == "PDF_ENCRYPTED"

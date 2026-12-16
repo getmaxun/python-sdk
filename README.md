@@ -1,5 +1,5 @@
 # [Maxun Python SDK](https://docs.maxun.dev/sdk/python-sdk/sdk-overview)
-> ⚠️ Please upgrade to the latest version 0.0.13 for the best experience.
+> ⚠️ Please upgrade to the latest version for the best experience.
 
 The Maxun Python SDK turns websites and documents into structured data from your Python code. You create data scraping robots and run them whenever you need fresh data.
 
@@ -136,6 +136,8 @@ robot = await maxun.crawl("Docs", "https://docs.example.com", limit=20,
 | `cookies` | `Cookie(name, value, domain=None, path=None)` objects or dicts; `domain` defaults to the page's host | up to 100 |
 | `block_ads` | Block requests to common ad and tracker hosts | |
 | `mobile` | Phone viewport and user agent (scrape only) | |
+| `parse_pdf` | Maxun Cloud only. Parse PDFs instead of skipping them (see [PDF parsing](#pdf-parsing)) | |
+| `max_pdf_pages` | Maxun Cloud only. Parse at most this many pages of each PDF (default 50) | 1 to 500 |
 
 The SDK checks these before sending anything: a wrong type raises `TypeError`, a value out of range or an unknown option raises `ValueError`. For search robots, page options only apply with `mode="scrape"`.
 
@@ -185,6 +187,19 @@ for doc in job["data"]:
     print(doc["metadata"]["url"], doc["metadata"]["statusCode"], len(doc.get("markdown") or ""))
 ```
 
+Structured data from every page, and PDFs:
+
+```python
+priced = await maxun.batch_scrape(
+    urls,
+    formats=["json"],
+    json_options={"prompt": "Product name and price"},   # or "schema": a JSON Schema dict / pydantic model
+    scrape_options={"max_pdf_pages": 20},                  # PDFs are parsed by default; parse_pdf=False skips them
+)
+for doc in priced["data"]:
+    print(doc["metadata"]["url"], doc.get("json"), doc["metadata"].get("numPages"), doc["metadata"]["creditsUsed"])
+```
+
 Or start a job and check on it yourself:
 
 ```python
@@ -196,7 +211,7 @@ failed = await maxun.get_batch_scrape_errors(job_id)             # {"errors": [.
 await maxun.cancel_batch_scrape(job_id)                          # ConflictError if it already ended
 ```
 
-`MaxunSync` has the same methods without `await`, and `maxun.batch` (or `BatchScrape(Config(...))` on its own) has them too. `status` is `scraping`, `completed`, `failed` or `cancelled`. Each document has the requested formats (`markdown`, `html`, `rawHtml`, `text`, `links`, `summary`, `screenshot`, `screenshotFullPage`) and `metadata` (`url`, `sourceURL`, `statusCode`, `index`, `scrapedAt`, `title`, ...). A page is billed 1 credit only when it loaded; errors, skipped and robots.txt URLs, HTTP errors and bot walls are free. The SDK checks the request before sending it (at most 1000 unique URLs, `concurrency` 1-10, webhook `events` a subset of `started`, `page`, `completed`, `failed`, `secret` 16-256 characters). A batch scrape robot's `robot.run()` result has the same documents in `result.batch_scrape_data` (`{"data", "errors", "robotsBlocked"}`).
+`MaxunSync` has the same methods without `await`, and `maxun.batch` (or `BatchScrape(Config(...))` on its own) has them too. `status` is `scraping`, `completed`, `failed` or `cancelled`. Each document has the requested formats (`markdown`, `html`, `rawHtml`, `text`, `links`, `summary`, `screenshot`, `screenshotFullPage`) and `metadata` (`url`, `sourceURL`, `statusCode`, `index`, `scrapedAt`, `title`, ...). Add `"json"` to `formats` with `json_options={"prompt": ..., "schema": ...}` (schema may be a pydantic model class) to get a `json` result per page (`None` with a `warning` when extraction failed). PDFs are downloaded and parsed by default (`parse_pdf`, `max_pdf_pages` 1-500, default 50, in `scrape_options`); their metadata has `contentType: "application/pdf"`, `numPages`, `totalPages` (when truncated) and `pdfOcr`, and PDFs that can't be read are errors with a PDF `errorCode` (`PDF_ENCRYPTED`, `PDF_TOO_LARGE`, ...). A page is billed only when it loaded: 1 credit for a web page, 1 per parsed PDF page, plus 4 when it got a `json` result; `metadata["creditsUsed"]` says what each page cost. Errors, skipped and robots.txt URLs, HTTP errors and bot walls are free. The SDK checks the request before sending it (at most 1000 unique URLs, `concurrency` 1-10, webhook `events` a subset of `started`, `page`, `completed`, `failed`, `secret` 16-256 characters). A batch scrape robot's `robot.run()` result has the same documents in `result.batch_scrape_data` (`{"data", "errors", "robotsBlocked"}`).
 
 Webhook deliveries (`batch_scrape.started`, `.page`, `.completed`, `.failed`) are signed with `X-Maxun-Signature: sha256=<hex>`, an HMAC-SHA256 of the raw body keyed by the webhook `secret` (or your API key when no secret is set). Check it against the raw body, before parsing:
 
@@ -221,6 +236,55 @@ result = await robot.run()
 for page in result.crawl_data:
     print(page["metadata"]["finalUrl"], page["metadata"]["statusCode"])
 ```
+
+## JSON format
+
+Maxun Cloud only. Add `"json"` to `formats` and say what to extract in `json_options`: a `prompt`, a JSON `schema`, or both. Works for scrape, crawl and search (`mode="scrape"`) robots.
+
+```python
+schema = {
+    "type": "object",
+    "properties": {
+        "plans": {"type": "array", "items": {"type": "object", "properties": {
+            "name": {"type": "string"}, "monthly_price": {"type": "number"}}}},
+    },
+}
+robot = await maxun.scrape(
+    "Pricing", "https://example.com/pricing", formats=["markdown", "json"],
+    json_options={"prompt": "Every plan with its monthly price", "schema": schema},
+)
+result = await robot.run()
+print(result.json)   # {"plans": [{"name": "Pro", "monthly_price": 29}, ...]}, or None if extraction failed
+
+docs = await maxun.crawl("Docs", "https://docs.example.com", limit=20, formats=["markdown", "json"],
+                         json_options={"prompt": "Page title, author and last-updated date"})
+for page in (await docs.run()).crawl_data:
+    print(page["url"], page.get("json"), page.get("warning"))
+```
+
+- `prompt` is at most 5,000 characters. `schema` must have `"type": "object"` at the top level and follows the same subset as below (at most 32 KB). With only a prompt, Maxun infers one schema per run, so every page returns the same keys.
+- `schema` may also be a pydantic model class. It is converted with `model_json_schema()`: `$ref`s are inlined, `Optional` fields become `"type": [..., "null"]`, and keywords the server does not accept (`default`, `minLength`, ...) are dropped.
+- `"json"` needs `json_options`, and `json_options` needs `"json"` in `formats`; both are checked before anything is sent. A discover search cannot use `"json"`.
+- When extraction fails on a page, its `json` is `None`, crawl and search pages get a `warning`, and `notices` has a `json_extraction_failed` entry.
+- Override the options for one run with `robot.run(json_options=...)`, or change a scrape robot's with `robot.set_json_options(...)`.
+- Each page with a `json` result costs 4 credits on top of the page (5 for an HTML page). Crawl and search pages report what they cost in `page["metadata"]["creditsUsed"]`.
+
+## PDF parsing
+
+Maxun Cloud only. When a scraped URL turns out to be a PDF (by URL, Content-Type or a download), Maxun downloads and parses it into the requested formats (`markdown`, `html`, `text`, `links`, `summary`, `json`) instead of skipping it. Two page options control it:
+
+```python
+await maxun.scrape("Report", "https://example.com/annual-report.pdf", formats=["markdown", "json"],
+                   json_options={"prompt": "Company, fiscal year and revenue"},
+                   page_options={"max_pdf_pages": 20})       # 1-500, default 50
+await maxun.crawl("Papers", "https://example.com/papers",
+                  page_options={"parse_pdf": True})          # crawls skip PDFs unless you turn this on
+```
+
+- `parse_pdf` is on by default for scrape and search, and off by default for crawls (so existing crawls do not start billing linked PDFs). `parse_pdf=False` skips PDFs (`errorCode` `"NOT_A_PAGE"`).
+- Parsed PDFs add `contentType` (`"application/pdf"`), `numPages` (pages parsed), `totalPages` (only when the document had more than `max_pdf_pages`) and `pdfOcr` (scanned PDFs read with OCR) to `metadata`. A cut-off PDF also gets a `pdf_truncated` notice.
+- A parsed PDF costs 1 credit per parsed page instead of 1 for the URL, plus 4 for `json` (per document, not per page).
+- A PDF that cannot be parsed has an `errorCode` on its crawl or search page (a failed scrape run says why): `PDF_TOO_LARGE` (over 20 MB), `PDF_DOWNLOAD_FAILED`, `URL_NOT_ALLOWED`, `NOT_A_PDF`, `PDF_PARSE_FAILED` or `PDF_ENCRYPTED`.
 
 ## JSON Schema extraction
 
@@ -249,7 +313,7 @@ if result.is_truncated:
         print(notice["action"], notice["stopReason"], notice["itemsCollected"])
 ```
 
-`stopReason` is one of `limit_reached`, `no_more_pages`, `max_iterations`, `time_limit`, `no_progress`, `error`, `page_limit_default_applied`, `http_error` (a page answered with HTTP 400 or higher) or `context_truncated` (the content was too long for the model, which saw a shortened copy).
+`stopReason` is one of `limit_reached`, `no_more_pages`, `max_iterations`, `time_limit`, `no_progress`, `error`, `page_limit_default_applied`, `http_error` (a page answered with HTTP 400 or higher), `context_truncated` (the content was too long for the model, which saw a shortened copy), or on Maxun Cloud `json_extraction_failed` or `pdf_truncated`.
 
 They default to `False` and `[]`, and also work on stored runs (`run.is_truncated`, `run.notices`).
 
@@ -266,6 +330,8 @@ Everything else in this README works on both Maxun Cloud and self-hosted Maxun (
 | Replacing a robot's document | `robot.replace_document(file)` |
 | Custom JSON Schema | `schema=` in `maxun.extract(...)` and `maxun.documents.extract(...)` |
 | Batch scrape | `maxun.batch_scrape()`, `start_batch_scrape()`, `get_batch_scrape_status()`, `get_all_batch_scrape_data()`, `get_batch_scrape_errors()`, `cancel_batch_scrape()`, `wait_for_batch_scrape()` |
+| JSON format | `formats=["json"]` and `json_options=` on scrape, crawl and search; `robot.run(json_options=...)`; `robot.set_json_options(...)` |
+| PDF parsing options | `parse_pdf` and `max_pdf_pages` in `page_options` |
 
 Some results are only filled in by Maxun Cloud and stay empty on self-hosted servers: `notices`/`is_truncated`, run error codes, `result.metadata` and `page["metadata"]`, and `result.crawl_changes` (per-page changes of monitored crawl and search robots; crawl `changed_pages` is computed by the SDK when the server does not compare crawls). Maxun Cloud does not apply `smart_queries` passed to `robot.run()` (the SDK warns); set them on the robot instead.
 

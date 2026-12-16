@@ -20,6 +20,7 @@ import time
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 from urllib.parse import parse_qs, quote, urlparse
 
+from ._json_options import check_json_format
 from ._page_options import build_page_options
 from .client import Client
 from .scrape import check_formats
@@ -34,6 +35,7 @@ from .types import (
     BatchScrapeWebhook,
     Config,
     Format,
+    JsonOptions,
     MaxunError,
     ScrapePageOptions,
 )
@@ -147,6 +149,7 @@ def build_batch_scrape_payload(
     urls: Sequence[str],
     *,
     formats: Optional[List[Format]] = None,
+    json_options: Optional[Union[JsonOptions, Dict[str, Any]]] = None,
     scrape_options: Optional[Union[ScrapePageOptions, Dict[str, Any]]] = None,
     concurrency: Optional[int] = None,
     max_concurrency: Optional[int] = None,
@@ -167,6 +170,9 @@ def build_batch_scrape_payload(
     checked_formats = check_formats(formats)
     if checked_formats:
         payload["formats"] = checked_formats
+    checked_json = check_json_format(checked_formats, json_options)
+    if checked_json:
+        payload["jsonOptions"] = checked_json
     options = build_page_options(scrape_options, allow_mobile=True, field="scrape_options")
     if options:
         payload["scrapeOptions"] = options
@@ -271,6 +277,7 @@ class BatchScrapeMethods:
         urls: Sequence[str],
         *,
         formats: Optional[List[Format]] = None,
+        json_options: Optional[Union[JsonOptions, Dict[str, Any]]] = None,
         scrape_options: Optional[Union[ScrapePageOptions, Dict[str, Any]]] = None,
         concurrency: Optional[int] = None,
         max_concurrency: Optional[int] = None,
@@ -282,10 +289,16 @@ class BatchScrapeMethods:
         """Start scraping up to 1000 URLs and return at once with the job id.
 
         :param formats: Any of markdown, html, rawHtml, text, links, summary,
-            screenshot-visible, screenshot-fullpage. Defaults to ["markdown"].
+            json, screenshot-visible, screenshot-fullpage. Defaults to ["markdown"].
+        :param json_options: With ``"json"`` in ``formats`` (and only then):
+            ``{"prompt": ..., "schema": ...}`` saying what to extract from every
+            page; ``schema`` may be a pydantic model class. A page with a json
+            result costs 4 credits more.
         :param scrape_options: How every page is loaded and cleaned: a
             :class:`ScrapePageOptions` or dict (wait times, selectors, headers,
-            cookies, mobile, block_ads).
+            cookies, mobile, block_ads, and ``parse_pdf`` (default on: PDFs are
+            parsed at 1 credit per parsed page) / ``max_pdf_pages`` (1-500,
+            default 50)).
         :param concurrency: Pages scraped in parallel, 1-10 (``max_concurrency``
             is an alias). Lowered to your plan's limit.
         :param respect_robots: Skip URLs robots.txt disallows (default False).
@@ -297,7 +310,7 @@ class BatchScrapeMethods:
         """
         self.client.require_cloud(FEATURE)
         payload = build_batch_scrape_payload(
-            urls, formats=formats, scrape_options=scrape_options, concurrency=concurrency,
+            urls, formats=formats, json_options=json_options, scrape_options=scrape_options, concurrency=concurrency,
             max_concurrency=max_concurrency, respect_robots=respect_robots,
             ignore_invalid_urls=ignore_invalid_urls, name=name, webhook=webhook,
         )
@@ -395,6 +408,7 @@ class BatchScrapeMethods:
         urls: Sequence[str],
         *,
         formats: Optional[List[Format]] = None,
+        json_options: Optional[Union[JsonOptions, Dict[str, Any]]] = None,
         scrape_options: Optional[Union[ScrapePageOptions, Dict[str, Any]]] = None,
         concurrency: Optional[int] = None,
         max_concurrency: Optional[int] = None,
@@ -416,7 +430,7 @@ class BatchScrapeMethods:
         _check_seconds(poll_interval, "poll_interval")
         _check_seconds(timeout, "timeout")
         started = await self.start_batch_scrape(
-            urls, formats=formats, scrape_options=scrape_options, concurrency=concurrency,
+            urls, formats=formats, json_options=json_options, scrape_options=scrape_options, concurrency=concurrency,
             max_concurrency=max_concurrency, respect_robots=respect_robots,
             ignore_invalid_urls=ignore_invalid_urls, name=name, webhook=webhook,
         )
