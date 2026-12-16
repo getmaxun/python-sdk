@@ -2,13 +2,14 @@ import dataclasses
 from typing import Any, Dict, List, Optional, Union
 
 from ._naming import check_name, check_no_extra
-from ._page_options import build_page_options, pop_page_options
+from ._json_options import check_json_for_cloud
+from ._page_options import build_page_options, pop_page_options, require_pdf_cloud
 from ._resource import Resource
 from ._utils import check_concurrency, to_payload, warn
 from .llm_options import build_llm_payload
 from .robot import Robot
 from .scrape import check_formats
-from .types import Format, LLMProvider, PageOptions, SearchConfig, SearchMode, SearchTimeRange
+from .types import Format, JsonOptions, LLMProvider, PageOptions, SearchConfig, SearchMode, SearchTimeRange
 
 
 def _check_code(value: Any, name: str, example: str) -> Optional[str]:
@@ -39,6 +40,7 @@ class Search(Resource):
         llm_base_url: Optional[str] = None,
         page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
         monitor: Optional[bool] = None,
+        json_options: Optional[Union[JsonOptions, Dict[str, Any]]] = None,
     ) -> Robot:
         """Create a search robot. Run it with ``await robot.run()`` and read
         ``result.search_data``.
@@ -53,6 +55,9 @@ class Search(Resource):
             scraped result (scrape mode). Overrides ``search_config.page_options``.
         :param monitor: Maxun Cloud only. Compare every run with the previous
             one; read ``result.changed_pages``.
+        :param json_options: Maxun Cloud only, scrape mode. With ``"json"`` in
+            ``formats``: ``{"prompt": ..., "schema": ...}`` saying what to
+            extract from each result. Sent as ``searchConfig.jsonOptions``.
 
         ``country``, ``lang`` and ``concurrency`` are Maxun Cloud only.
         """
@@ -96,6 +101,14 @@ class Search(Resource):
         )
         if scrape_options:
             payload["scrapeOptions"] = scrape_options
+        require_pdf_cloud(self.client, scrape_options)
+
+        if payload["mode"] == "discover" and ((formats and "json" in formats) or json_options is not None):
+            raise ValueError('The "json" format only works in mode="scrape"; a discover search does not open the results.')
+        checked_formats = check_formats(formats)
+        checked_json = check_json_for_cloud(self.client, checked_formats, json_options)
+        if checked_json:
+            payload["jsonOptions"] = checked_json
 
         check_concurrency(payload.get("concurrency"))
         if payload.get("concurrency") is not None and payload["mode"] == "discover":
@@ -109,7 +122,7 @@ class Search(Resource):
             {
                 "name": name,
                 "searchConfig": payload,
-                **({"formats": check_formats(formats)} if formats else {}),
+                **({"formats": checked_formats} if checked_formats else {}),
                 **({"monitor": bool(monitor)} if monitor is not None else {}),
                 **build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url),
             }
@@ -134,6 +147,7 @@ class Search(Resource):
         page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
         concurrency: Optional[int] = None,
         monitor: Optional[bool] = None,
+        json_options: Optional[Union[JsonOptions, Dict[str, Any]]] = None,
     ) -> Robot:
         """Create a search robot::
 
@@ -156,6 +170,8 @@ class Search(Resource):
             Trial 2, Pay as you go 3, Starter 3, Growth 5, Pro 8, Elite 10);
             higher values are lowered, not rejected. Maxun Cloud only.
         :param monitor: Maxun Cloud only. Compare every run with the previous one.
+        :param json_options: Maxun Cloud only, scrape mode. With ``"json"`` in
+            ``formats``: ``{"prompt": ..., "schema": ...}`` saying what to extract.
         """
         call = "maxun.search(name, query, ...)"
         check_no_extra(args, call)
@@ -169,4 +185,5 @@ class Search(Resource):
         return await self.create(
             name, config, formats=formats, llm_provider=llm_provider, llm_model=llm_model,
             llm_api_key=llm_api_key, llm_base_url=llm_base_url, page_options=page_options, monitor=monitor,
+            json_options=json_options,
         )

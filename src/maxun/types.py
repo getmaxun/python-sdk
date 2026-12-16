@@ -14,7 +14,8 @@ __all__ = [
     "SearchTimeRange", "PaginationType", "WebhookEvent",
     "Config", "ExtractFields", "Cookie", "PageOptions", "ScrapePageOptions",
     "ExtractionNotice", "ExtractionNoticeAction", "ExtractionStopReason",
-    "RunErrorCode", "RunError", "PageMetadata", "JsonSchema",
+    "RunErrorCode", "RunError", "PageMetadata", "JsonSchema", "JsonOptions", "PageResult", "PageErrorCode",
+    "JSON_PROMPT_MAX_LENGTH", "JSON_SCHEMA_MAX_BYTES", "MAX_PDF_PAGES_MIN", "MAX_PDF_PAGES_MAX",
     "Workflow", "WorkflowFile", "RobotData", "Run", "ApiResponse",
     "ListLimitUpdate",
     "MaxunError", "AuthenticationError", "NotFoundError", "ConflictError",
@@ -35,8 +36,9 @@ DEPRECATED_CLASSES = (
 
 RobotType = Literal["extract", "scrape", "crawl", "search", "doc-extract", "doc-parse"]
 RobotMode = Literal["normal", "bulk"]
+# "json" (Maxun Cloud only) returns structured data shaped by ``json_options``.
 Format = Literal[
-    "markdown", "html", "rawHtml", "text", "links", "summary", "screenshot-visible", "screenshot-fullpage"
+    "markdown", "html", "rawHtml", "text", "links", "summary", "json", "screenshot-visible", "screenshot-fullpage"
 ]
 DocumentFormat = Literal["markdown", "html", "links", "summary"]
 RunStatus = Literal["running", "queued", "success", "failed", "aborting", "aborted"]
@@ -57,6 +59,16 @@ ExtractionStopReason = Literal[
     "http_error",
     # The content was too long for the model, which saw a shortened copy.
     "context_truncated",
+    # Maxun Cloud: the json format failed on some pages (their json is None, with a warning).
+    "json_extraction_failed",
+    # Maxun Cloud: a PDF had more pages than max_pdf_pages (or the OCR limit); only the first were parsed.
+    "pdf_truncated",
+]
+# Why a crawl page or search result has no content. The PDF codes are Maxun
+# Cloud only; NOT_A_PAGE is a skipped file link (or a PDF with parse_pdf=False).
+PageErrorCode = Literal[
+    "PDF_TOO_LARGE", "PDF_DOWNLOAD_FAILED", "URL_NOT_ALLOWED", "NOT_A_PDF", "PDF_PARSE_FAILED",
+    "PDF_ENCRYPTED", "NOT_A_PAGE", "ROBOTS_DISALLOWED",
 ]
 RunErrorCode = Literal[
     "blocked", "captcha", "timeout", "dns", "navigation", "http_error", "credits", "aborted", "internal",
@@ -67,6 +79,31 @@ RunErrorCode = Literal[
 # additionalProperties (boolean) and $schema; $ref, combinators and conditionals
 # are rejected. At most 32 KB, 6 levels deep and 200 properties.
 JsonSchema = Dict[str, Any]
+
+#: Server limits for ``json_options``: prompt length and schema size.
+JSON_PROMPT_MAX_LENGTH = 5000
+JSON_SCHEMA_MAX_BYTES = 32 * 1024
+#: Server range for ``max_pdf_pages`` (default 50).
+MAX_PDF_PAGES_MIN = 1
+MAX_PDF_PAGES_MAX = 500
+
+
+class JsonOptions(TypedDict, total=False):
+    """Maxun Cloud only. What the ``"json"`` format extracts from each page:
+    a ``prompt``, a ``schema``, or both.
+
+    - ``prompt``: what to extract, in plain English (at most 5,000 characters).
+    - ``schema``: a JSON Schema dict whose top level is an object (see
+      :data:`JsonSchema`; at most 32 KB), or a pydantic model class, converted
+      with ``model_json_schema()``.
+
+    With only a prompt, Maxun infers one schema per run so every crawl or
+    search page returns the same keys. Each page with a ``json`` result costs 4
+    credits on top of the page itself.
+    """
+
+    prompt: str
+    schema: Any
 
 DEFAULT_BASE_URL = "https://app.maxun.dev/api/sdk/"
 #: Hosts treated as Maxun Cloud: ``maxun.dev`` and its subdomains.
@@ -185,6 +222,8 @@ class ExecutionOptions:
     smart_queries: Optional[str] = None
     #: Document robots only: run on this public http(s) URL instead of the stored document.
     document_url: Optional[str] = None
+    #: Maxun Cloud only: JSON extraction settings for this run only, replacing the robot's.
+    json_options: Optional[Dict[str, Any]] = None
 
 
 # ======================
@@ -217,6 +256,11 @@ class PageOptions:
       Cookie). Header names are sent exactly as written.
     - ``cookies``: :class:`Cookie` objects or dicts (at most 100).
     - ``block_ads``: block requests to common ad and tracker hosts.
+    - ``parse_pdf``: Maxun Cloud only. Parse a URL that turns out to be a PDF
+      into the requested formats instead of skipping it. On by default for
+      scrape and search; off by default for crawls. 1 credit per parsed page.
+    - ``max_pdf_pages``: Maxun Cloud only. Parse at most this many pages of
+      each PDF (1-500, default 50).
 
     Used for crawl and search pages; scrape robots take :class:`ScrapePageOptions`.
     A plain dict with snake_case or camelCase keys works too.
@@ -231,6 +275,8 @@ class PageOptions:
     headers: Optional[Dict[str, str]] = None
     cookies: Optional[List[Union[Cookie, Dict[str, Any]]]] = None
     block_ads: Optional[bool] = None
+    parse_pdf: Optional[bool] = None
+    max_pdf_pages: Optional[int] = None
 
 
 @dataclass
@@ -254,6 +300,8 @@ class ExtractionNotice(TypedDict, total=False):
     itemsCollected: int
     listKey: str
     detail: str
+    #: Maxun Cloud: the page error code when a scrape failed (e.g. ``"PDF_TOO_LARGE"``).
+    errorCode: str
 
 
 class RunError(TypedDict):
@@ -263,16 +311,52 @@ class RunError(TypedDict):
     message: str
 
 
-class PageMetadata(TypedDict):
-    """What the browser saw when it loaded a page. On scrape results
-    (``result.metadata``) and on every crawl page and scraped search result
-    (``page["metadata"]``)."""
-
+class _BasePageMetadata(TypedDict):
     statusCode: Optional[int]
     finalUrl: str
     title: Optional[str]
     description: Optional[str]
     language: Optional[str]
+
+
+class PageMetadata(_BasePageMetadata, total=False):
+    """What the browser saw when it loaded a page. On scrape results
+    (``result.metadata``) and on every crawl page and scraped search result
+    (``page["metadata"]``).
+
+    Maxun Cloud adds, for parsed PDFs, ``contentType`` (``"application/pdf"``),
+    ``numPages`` (pages parsed and billed), ``totalPages`` (only when the PDF
+    was cut off by ``max_pdf_pages``), ``pdfOcr`` (read with OCR) and
+    ``author``, ``warning`` on a scrape that degraded, and on
+    crawl pages and search results ``creditsUsed`` (what the page cost)."""
+
+    contentType: str
+    numPages: int
+    totalPages: int
+    pdfOcr: bool
+    author: str
+    warning: str
+    creditsUsed: int
+
+
+class PageResult(TypedDict, total=False):
+    """One crawled page or scraped search result: the requested formats plus
+    ``metadata``. Maxun Cloud adds ``json`` (the extracted data, or ``None``
+    when extraction failed) and ``warning`` (something degraded but content was
+    kept). Pages without content have ``error`` and ``errorCode``."""
+
+    url: str
+    markdown: str
+    html: str
+    rawHtml: str
+    text: str
+    links: List[str]
+    summary: str
+    json: Any
+    warning: str
+    metadata: PageMetadata
+    error: str
+    errorCode: str
 
 
 # ======================

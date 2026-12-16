@@ -2,7 +2,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
 from ._monitoring import changed_pages_from, compare_crawl, crawl_diff, crawl_pages, previous_successful_run
-from ._page_options import build_page_options
+from ._json_options import check_json_options
+from ._page_options import build_page_options, require_pdf_cloud
 from ._utils import warn
 from .client import Client
 from .types import ExtractionNotice, Format, MaxunError, ScrapePageOptions, TimeUnit, WebhookEvent
@@ -55,6 +56,16 @@ def _first_content(value: Any) -> Optional[str]:
     if isinstance(value, list) and value and isinstance(value[0], dict):
         return value[0].get("content") or None
     return None
+
+
+_MISSING = object()
+
+
+def _json_content(value: Any) -> Any:
+    """The "json" format is stored as ``[{"content": <dict or None>}]``; None means extraction failed."""
+    if isinstance(value, list) and value and isinstance(value[0], dict) and "content" in value[0]:
+        return value[0]["content"]
+    return _MISSING
 
 
 def _run_notices(raw: dict) -> List[ExtractionNotice]:
@@ -137,6 +148,13 @@ def result_from_run(raw: dict, monitored: Optional[bool] = None) -> "RunResult":
     metadata = _page_metadata(scrape.get("metadata") or output.get("metadata"))
     if metadata:
         data["metadata"] = metadata
+    json_value = _json_content(output.get("json"))
+    if json_value is _MISSING or json_value is None:
+        stored = _json_content(scrape.get("json"))
+        if stored is not _MISSING and (json_value is _MISSING or stored is not None):
+            json_value = stored
+    if json_value is not _MISSING:
+        data["json"] = json_value
     notices = _run_notices(raw)
     run_error = _run_error(raw)
     return RunResult(
@@ -284,6 +302,7 @@ _RESULT_FIELDS = (
     ("html", "html"),
     ("rawHtml", "rawHtml"),
     ("summary", "summary"),
+    ("json", "json"),
     ("links", "links"),
     ("textData", "textData"),
     ("listData", "listData"),
@@ -343,6 +362,8 @@ class RunResult(dict):
     - ``list_data`` - items captured with ``capture_list`` or prompt extraction (list)
     - ``crawl_data`` - one entry per crawled page (list)
     - ``search_data`` - search results (dict)
+    - ``json`` - Maxun Cloud, the ``"json"`` format: the extracted data
+      (``None`` when extraction failed or the run did not produce it)
     - ``smart_query_result`` - the LLM's answer to a Smart Query
     - ``document_data`` - data pulled from a file by a document-extract robot
     - ``screenshots`` - screenshots taken during the run
@@ -352,7 +373,10 @@ class RunResult(dict):
       the server reported a notice
     - ``metadata`` - scrape robots: the page's ``statusCode``, ``finalUrl``,
       ``title``, ``description`` and ``language`` (crawl pages and scraped
-      search results carry the same dict as ``page["metadata"]``)
+      search results carry the same dict as ``page["metadata"]``); for a
+      parsed PDF also ``contentType``, ``numPages``, ``totalPages`` and ``pdfOcr``.
+      Crawl pages and search results also carry ``json``, ``warning`` and
+      ``metadata["creditsUsed"]`` on Maxun Cloud
     - ``error``, ``error_code`` - why a stored run failed (``None`` otherwise)
 
     Code written for 0.0.x, like ``result["data"]["listData"]``, still works.
@@ -424,6 +448,13 @@ class RunResult(dict):
     @property
     def search_data(self) -> Dict[str, Any]:
         return self.data.get("searchData") or {}
+
+    @property
+    def json(self) -> Any:
+        """Maxun Cloud, scrape robots with the ``"json"`` format: the extracted
+        data (shaped by the robot's ``json_options``), or ``None`` when
+        extraction failed or the run did not produce it."""
+        return self.data.get("json")
 
     @property
     def smart_query_result(self) -> Optional[str]:
@@ -593,10 +624,13 @@ class Robot(dict):
         smart_queries: Optional[str] = None,
         document_url: Optional[str] = None,
         timeout: Optional[float] = None,
+        json_options: Optional[Dict[str, Any]] = None,
     ) -> RunResult:
         """Run the robot and wait for it to finish.
 
         :param formats: Output formats for this run only (defaults to the robot's).
+        :param json_options: Maxun Cloud only. JSON extraction settings for this
+            run only, replacing the robot's (``{"prompt": ..., "schema": ...}``).
         :param smart_queries: A question for the LLM about the page, this run only.
         :param document_url: Document robots: run on this public http(s) URL
             instead of the stored document, this run only.
@@ -610,7 +644,7 @@ class Robot(dict):
             else:
                 merged.update({k: getattr(options, k) for k in vars(options)})
         for key, value in (("formats", formats), ("smart_queries", smart_queries), ("document_url", document_url),
-                           ("timeout", timeout)):
+                           ("timeout", timeout), ("json_options", json_options)):
             if value is not None:
                 merged[key] = value
         raw = dict(await self.client.execute_robot(self.id, merged))
@@ -656,7 +690,12 @@ class Robot(dict):
         wants_metadata = (
             self.type == "scrape" and self.client.is_cloud and (result.get("data") or {}).get("metadata") is None
         )
-        if not (wants_links or is_document or wants_metadata) or not result.get("runId"):
+        # Older servers leave a scrape's json out of the run response.
+        wants_json = (
+            self.type == "scrape" and self.client.is_cloud and "json" in (formats or [])
+            and "json" not in (result.get("data") or {})
+        )
+        if not (wants_links or is_document or wants_metadata or wants_json) or not result.get("runId"):
             return
         try:
             run = await self.client.get_run(self.id, result["runId"])
@@ -677,6 +716,12 @@ class Robot(dict):
             metadata = (output.get("scrape") or {}).get("metadata") or output.get("metadata")
             if metadata:
                 data["metadata"] = metadata
+        if wants_json:
+            value = _json_content(output.get("json"))
+            if value is _MISSING:
+                value = _json_content((output.get("scrape") or {}).get("json"))
+            if value is not _MISSING:
+                data["json"] = value
         result["data"] = data
 
     async def _raw_runs(self) -> List[dict]:
@@ -858,7 +903,27 @@ class Robot(dict):
                 "Crawl and search robots take page_options when they are created."
             )
         options = build_page_options(page_options, allow_mobile=True)
+        require_pdf_cloud(self.client, options)
         await self.update({"meta": {"scrapeOptions": options}})
+
+    async def set_json_options(
+        self, json_options: Optional[Dict[str, Any]], *, formats: Optional[List[Format]] = None
+    ) -> None:
+        """Maxun Cloud only. Change what a scrape robot's ``"json"`` format
+        extracts (``{"prompt": ..., "schema": ...}``). Pass ``formats`` to change
+        the output formats in the same update, e.g. to add or drop ``"json"``."""
+        if self.type != "scrape":
+            raise ValueError(
+                f"JSON options can only be changed on scrape robots, not {self.type} robots. "
+                "Crawl and search robots take json_options when they are created."
+            )
+        self.client.require_cloud("JSON format (json_options)")
+        meta: Dict[str, Any] = {"jsonOptions": check_json_options(json_options, "json_options")}
+        if formats is not None:
+            from .scrape import check_formats
+
+            meta["formats"] = check_formats(formats)
+        await self.update({"meta": meta})
 
     async def rename(self, name: str) -> None:
         await self.update({"meta": {"name": name}})

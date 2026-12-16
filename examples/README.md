@@ -23,6 +23,7 @@ On self-hosted Maxun, the LLM features (prompt extraction, document extraction, 
 | File | Shows |
 |---|---|
 | [`simple_scrape.py`](./simple_scrape.py) | One page as Markdown, text and a screenshot |
+| [`json_and_pdf.py`](./json_and_pdf.py) | Structured JSON from pages, crawls and searches, and parsing PDFs (Maxun Cloud) |
 | [`smart_queries.py`](./smart_queries.py) | Asking an LLM a question about a page on each run |
 | [`basic_extraction.py`](./basic_extraction.py) | Capturing fields with CSS selectors |
 | [`list_pagination.py`](./list_pagination.py) | Lists across pages; changing the item limit |

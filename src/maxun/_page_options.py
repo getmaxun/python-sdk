@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, List, Mapping, Optional
 
 from ._utils import to_camel
+from .types import MAX_PDF_PAGES_MAX, MAX_PDF_PAGES_MIN
 
 WAIT_FOR_MAX = 60000
 TIMEOUT_MIN = 1000
@@ -24,8 +25,10 @@ COOKIE_FIELD_MAX_LENGTH = 500
 #: Options every page accepts (scrape, crawl and search), as snake_case names.
 PAGE_OPTION_KEYS = (
     "only_main_content", "wait_for", "wait_for_selector", "timeout", "include_tags",
-    "exclude_tags", "headers", "cookies", "block_ads",
+    "exclude_tags", "headers", "cookies", "block_ads", "parse_pdf", "max_pdf_pages",
 )
+#: Options only Maxun Cloud supports (PDF parsing).
+CLOUD_OPTION_KEYS = ("parse_pdf", "max_pdf_pages")
 #: Scrape robots also accept ``mobile``.
 SCRAPE_OPTION_KEYS = PAGE_OPTION_KEYS + ("mobile",)
 
@@ -160,7 +163,7 @@ def build_page_options(value: Any, *, allow_mobile: bool, field: str = "page_opt
             options[name] = option
 
     out: Dict[str, Any] = {}
-    for key in ("only_main_content", "block_ads", "mobile"):
+    for key in ("only_main_content", "block_ads", "mobile", "parse_pdf"):
         if key in options:
             if not isinstance(options[key], bool):
                 raise TypeError(f"{field}.{key} must be True or False.")
@@ -169,6 +172,13 @@ def build_page_options(value: Any, *, allow_mobile: bool, field: str = "page_opt
         out["wait_for"] = _check_int(options["wait_for"], f"{field}.wait_for", 0, WAIT_FOR_MAX)
     if "timeout" in options:
         out["timeout"] = _check_int(options["timeout"], f"{field}.timeout", TIMEOUT_MIN, TIMEOUT_MAX)
+    if "max_pdf_pages" in options:
+        pages = options["max_pdf_pages"]
+        if not _is_int(pages):
+            raise TypeError(f"{field}.max_pdf_pages must be an integer number of pages, not {type(pages).__name__}.")
+        if not MAX_PDF_PAGES_MIN <= pages <= MAX_PDF_PAGES_MAX:
+            raise ValueError(f"{field}.max_pdf_pages must be between {MAX_PDF_PAGES_MIN} and {MAX_PDF_PAGES_MAX}, got {pages}.")
+        out["max_pdf_pages"] = pages
     if "wait_for_selector" in options:
         selector = options["wait_for_selector"]
         if not isinstance(selector, str):
@@ -203,3 +213,11 @@ def pop_page_options(config: Dict[str, Any]) -> Any:
             if value is not None:
                 found = value
     return found
+
+
+def require_pdf_cloud(client: Any, scrape_options: Optional[Dict[str, Any]]) -> None:
+    """PDF parsing (``parse_pdf``, ``max_pdf_pages``) is Maxun Cloud only: raise
+    CloudOnlyError when either is set in the (camelCase) ``scrape_options``
+    payload and the client points at a self-hosted server."""
+    if scrape_options and any(scrape_options.get(to_camel(key)) is not None for key in CLOUD_OPTION_KEYS):
+        client.require_cloud("PDF options (page_options parse_pdf/max_pdf_pages)")
