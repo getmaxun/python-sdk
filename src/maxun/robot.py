@@ -569,6 +569,12 @@ class Robot(dict):
         """True if each run is compared with the previous successful run."""
         return bool(self.meta.get("compareRuns"))
 
+    @property
+    def is_saved(self) -> bool:
+        """False for a Maxun Cloud one-time run (created without ``save_as_job=True``)
+        until :meth:`save_as_job` is called. Always True on self-hosted Maxun."""
+        return not self.meta.get("ephemeral")
+
     def get_data(self) -> dict:
         """The raw robot record returned by the server."""
         return self.robot_data
@@ -859,6 +865,14 @@ class Robot(dict):
             )
         options = build_page_options(page_options, allow_mobile=True)
         await self.update({"meta": {"scrapeOptions": options}})
+
+    async def save_as_job(self, name: Optional[str] = None) -> None:
+        """Save a one-time run to your robots list (Maxun Cloud), optionally under a
+        new name, so it can be listed, scheduled and run again later. Does nothing
+        if it is already saved."""
+        if self.is_saved and name is None:
+            return
+        self.robot_data = await self.client.save_robot_as_job(self.id, name)
 
     async def rename(self, name: str) -> None:
         await self.update({"meta": {"name": name}})

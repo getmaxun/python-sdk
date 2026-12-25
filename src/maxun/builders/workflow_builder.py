@@ -105,6 +105,11 @@ class WorkflowBuilder:
         self.meta["monitor"] = enabled
         return self
 
+    def save_as_job(self, enabled: bool = True):
+        """Maxun Cloud: keep the robot in your robots list (default: a one-time run)."""
+        self.meta["saveAsJob"] = enabled
+        return self
+
     def format(self, formats: List[Format]):
         """Also capture these page formats on every run."""
         self.meta["formats"] = formats

@@ -39,6 +39,7 @@ class Search(Resource):
         llm_base_url: Optional[str] = None,
         page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
         monitor: Optional[bool] = None,
+        save_as_job: Optional[bool] = None,
     ) -> Robot:
         """Create a search robot. Run it with ``await robot.run()`` and read
         ``result.search_data``.
@@ -53,6 +54,8 @@ class Search(Resource):
             scraped result (scrape mode). Overrides ``search_config.page_options``.
         :param monitor: Maxun Cloud only. Compare every run with the previous
             one; read ``result.changed_pages``.
+        :param save_as_job: Maxun Cloud: keep the robot in your robots list. Left
+            out (or False), it is a one-time run until you call ``robot.save_as_job()``.
 
         ``country``, ``lang`` and ``concurrency`` are Maxun Cloud only.
         """
@@ -112,6 +115,7 @@ class Search(Resource):
                 **({"formats": check_formats(formats)} if formats else {}),
                 **({"monitor": bool(monitor)} if monitor is not None else {}),
                 **build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url),
+                **({"saveAsJob": save_as_job} if save_as_job is not None else {}),
             }
         )
         return Robot(self.client, robot_data)
@@ -134,6 +138,7 @@ class Search(Resource):
         page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
         concurrency: Optional[int] = None,
         monitor: Optional[bool] = None,
+        save_as_job: Optional[bool] = None,
     ) -> Robot:
         """Create a search robot::
 
@@ -156,6 +161,8 @@ class Search(Resource):
             Trial 2, Pay as you go 3, Starter 3, Growth 5, Pro 8, Elite 10);
             higher values are lowered, not rejected. Maxun Cloud only.
         :param monitor: Maxun Cloud only. Compare every run with the previous one.
+        :param save_as_job: Maxun Cloud: keep the robot in your robots list. Left
+            out (or False), it is a one-time run until you call ``robot.save_as_job()``.
         """
         call = "maxun.search(name, query, ...)"
         check_no_extra(args, call)
@@ -169,4 +176,5 @@ class Search(Resource):
         return await self.create(
             name, config, formats=formats, llm_provider=llm_provider, llm_model=llm_model,
             llm_api_key=llm_api_key, llm_base_url=llm_base_url, page_options=page_options, monitor=monitor,
+            save_as_job=save_as_job,
         )

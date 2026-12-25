@@ -27,6 +27,7 @@ class Extract(Resource):
         llm_api_key: Optional[str] = None,
         llm_base_url: Optional[str] = None,
         schema: Optional[JsonSchema] = None,
+        save_as_job: Optional[bool] = None,
     ) -> Union[ExtractBuilder, Awaitable[Robot]]:
         """Create an extraction robot.
 
@@ -46,6 +47,8 @@ class Extract(Resource):
         :param llm_*: With a prompt, self-hosted Maxun only.
         :param schema: With a prompt: a JSON Schema dict for the output, used
             as-is instead of a schema inferred from the prompt.
+        :param save_as_job: Maxun Cloud: keep the robot in your robots list. Left
+            out (or False), it is a one-time run until you call ``robot.save_as_job()``.
         """
         call = "maxun.extract(name, url, ...)"
         if args:
@@ -62,7 +65,8 @@ class Extract(Resource):
                 url = check_url(url, call)
             if not prompt.strip():
                 raise ValueError("prompt is required")
-            return self.from_prompt(prompt, url=url, name=name, monitor=monitor, schema=schema, **llm)
+            return self.from_prompt(prompt, url=url, name=name, monitor=monitor, schema=schema,
+                                    save_as_job=save_as_job, **llm)
 
         if schema is not None:
             raise TypeError("schema goes with prompt=...; a selector robot does not use an LLM.")
@@ -72,6 +76,8 @@ class Extract(Resource):
         builder.navigate(check_url(url, call, name))
         if monitor is not None:
             builder.monitor_changes(monitor)
+        if save_as_job is not None:
+            builder.save_as_job(save_as_job)
         return builder
 
     def create(self, name: str) -> ExtractBuilder:
@@ -108,6 +114,7 @@ class Extract(Resource):
         llm_base_url: Optional[str] = None,
         monitor: Optional[bool] = None,
         schema: Optional[JsonSchema] = None,
+        save_as_job: Optional[bool] = None,
     ) -> Robot:
         """Create an extraction robot from a natural-language prompt.
 
@@ -128,6 +135,7 @@ class Extract(Resource):
             "robotName": name,
             "monitor": monitor,
             "schema": schema,
+            "saveAsJob": save_as_job,
             **build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url),
         }
         result = await self.client.extract_with_llm(options)
@@ -143,9 +151,11 @@ class Extract(Resource):
         llm_base_url: Optional[str] = None,
         robot_name: Optional[str] = None,
         monitor: Optional[bool] = None,
+        save_as_job: Optional[bool] = None,
     ) -> Robot:
         """Older name for :meth:`from_prompt`."""
         return await self.from_prompt(
             prompt, url=url, name=robot_name, llm_provider=llm_provider, llm_model=llm_model,
             llm_api_key=llm_api_key, llm_base_url=llm_base_url, monitor=monitor,
+            save_as_job=save_as_job,
         )

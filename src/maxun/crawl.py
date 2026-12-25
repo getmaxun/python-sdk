@@ -28,6 +28,7 @@ class Crawl(Resource):
         llm_base_url: Optional[str] = None,
         monitor: Optional[bool] = None,
         page_options: Optional[Union[PageOptions, Dict[str, Any]]] = None,
+        save_as_job: Optional[bool] = None,
     ) -> Robot:
         """Create a crawl robot. Run it with ``await robot.run()`` and read
         ``result.crawl_data`` (one entry per page).
@@ -41,6 +42,8 @@ class Crawl(Resource):
         :param monitor: Compare every run with the previous one.
         :param page_options: A :class:`PageOptions` or dict applied to every
             crawled page. Overrides ``crawl_config.page_options``.
+        :param save_as_job: Maxun Cloud: keep the robot in your robots list. Left
+            out (or False), it is a one-time run until you call ``robot.save_as_job()``.
         """
         if not url:
             raise ValueError("url is required")
@@ -70,6 +73,7 @@ class Crawl(Resource):
                 "crawlConfig": payload,
                 **({"formats": check_formats(formats)} if formats else {}),
                 **build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url),
+                **({"saveAsJob": save_as_job} if save_as_job is not None else {}),
             },
         )
         return await self._after_create(robot_data, monitor)
@@ -97,6 +101,7 @@ class Crawl(Resource):
         allow_external_links: Optional[bool] = None,
         ignore_query_parameters: Optional[bool] = None,
         concurrency: Optional[int] = None,
+        save_as_job: Optional[bool] = None,
     ) -> Robot:
         """Create a crawl robot::
 
@@ -121,6 +126,8 @@ class Crawl(Resource):
         :param concurrency: Pages loaded in parallel, 1-10 (server default 3).
             Runs use at most your plan's limit (None 1, Trial 2, Pay as you go 3,
             Starter 3, Growth 5, Pro 8, Elite 10); higher values are lowered, not rejected.
+        :param save_as_job: Maxun Cloud: keep the robot in your robots list. Left
+            out (or False), it is a one-time run until you call ``robot.save_as_job()``.
         """
         call = "maxun.crawl(name, url, ...)"
         check_no_extra(args, call)
@@ -136,5 +143,5 @@ class Crawl(Resource):
         )
         return await self.create(
             name, url, config, formats=formats, llm_provider=llm_provider, llm_model=llm_model,
-            llm_api_key=llm_api_key, llm_base_url=llm_base_url, monitor=monitor,
+            llm_api_key=llm_api_key, llm_base_url=llm_base_url, monitor=monitor, save_as_job=save_as_job,
         )

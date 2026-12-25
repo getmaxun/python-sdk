@@ -67,7 +67,7 @@ A few features exist only on Maxun Cloud (see [Cloud-only features](#cloud-only-
 
 ## Everything starts from `maxun`
 
-Each call takes the **robot name** first, then **what to work on** (a URL, a search query or a file), then any settings as keyword arguments. It returns a [`Robot`](https://docs.maxun.dev/sdk/python-sdk/sdk-robot) saved on your account.
+Each call takes the **robot name** first, then **what to work on** (a URL, a search query or a file), then any settings as keyword arguments. It returns a [`Robot`](https://docs.maxun.dev/sdk/python-sdk/sdk-robot) on your account (on Maxun Cloud, a [one-time run](#one-time-runs) unless you pass `save_as_job=True`).
 
 | Call | What the robot does | Read the result from |
 |---|---|---|
@@ -88,6 +88,21 @@ await robot.replace_document("new-invoice.pdf")  # or bytes, or an http(s) URL
 ```
 
 The name is required. It is how the robot appears in the Maxun dashboard.
+
+## One-time runs
+
+On Maxun Cloud a new robot is a **one-time run** unless you pass `save_as_job=True`. You can run it and read it by id, but it isn't in `maxun.robots.list()`, doesn't count toward your robot limit and can't be scheduled. Save it whenever you want to keep it:
+
+```python
+page = await maxun.scrape("Pricing", "https://example.com/pricing")  # one-time run
+result = await page.run()
+await page.save_as_job()            # keep it, optionally under a new name: save_as_job("Pricing v2")
+
+kept = await maxun.crawl("Docs", "https://example.com/docs", save_as_job=True)  # saved right away
+print(page.is_saved, kept.is_saved)  # True True
+```
+
+Every create call takes `save_as_job`: `maxun.scrape`, `maxun.crawl`, `maxun.search`, `maxun.extract` (with `prompt=`, or `.save_as_job()` on the selector builder) and `maxun.documents.extract/parse`. Creating a saved robot again with the same name and settings returns the existing one; a one-time run is always new. Self-hosted Maxun always saves robots, so `save_as_job=False` raises `CloudOnlyError` there.
 
 ## Without `async`
 
@@ -216,6 +231,7 @@ Everything else in this README works on both Maxun Cloud and self-hosted Maxun (
 | Documents from a URL | `maxun.documents.extract/parse(name, "https://...")`, `robot.run(document_url=...)` |
 | Replacing a robot's document | `robot.replace_document(file)` |
 | Custom JSON Schema | `schema=` in `maxun.extract(...)` and `maxun.documents.extract(...)` |
+| One-time runs | `save_as_job=False`, `robot.save_as_job()` |
 
 Some results are only filled in by Maxun Cloud and stay empty on self-hosted servers: `notices`/`is_truncated`, run error codes, `result.metadata` and `page["metadata"]`, and `result.crawl_changes` (per-page changes of monitored crawl and search robots; crawl `changed_pages` is computed by the SDK when the server does not compare crawls). Maxun Cloud does not apply `smart_queries` passed to `robot.run()` (the SDK warns); set them on the robot instead.
 

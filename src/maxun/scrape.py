@@ -38,11 +38,13 @@ class Scrape(Resource):
         llm_base_url: Optional[str] = None,
         monitor: Optional[bool] = None,
         page_options: Optional[Union[ScrapePageOptions, Dict[str, Any]]] = None,
+        save_as_job: Optional[bool] = None,
     ) -> Robot:
         """Create a scrape robot. Run it with ``await robot.run()``.
 
-        :param name: Robot name. Creating again with the same name and settings
-            returns the existing robot; different settings raise ConflictError.
+        :param name: Robot name. Creating a saved robot again with the same name and
+            settings returns the existing robot; different settings raise ConflictError.
+            One-time runs (the Maxun Cloud default) are always new.
         :param url: Page to scrape.
         :param formats: Any of markdown, html, rawHtml, text, links, summary,
             screenshot-visible, screenshot-fullpage. Defaults to ["markdown"].
@@ -54,6 +56,8 @@ class Scrape(Resource):
         :param page_options: How the page is loaded and cleaned: a
             :class:`ScrapePageOptions` or dict (wait times, selectors, headers,
             cookies, mobile, ...).
+        :param save_as_job: Maxun Cloud: keep the robot in your robots list. Left
+            out (or False), it is a one-time run until you call ``robot.save_as_job()``.
         """
         if not url:
             raise ValueError("url is required")
@@ -71,6 +75,8 @@ class Scrape(Resource):
             meta["scrapeOptions"] = scrape_options
         if monitor is not None:
             meta["monitor"] = monitor
+        if save_as_job is not None:
+            meta["saveAsJob"] = save_as_job
         meta.update(build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url))
 
         robot_data = await self.client.create_robot({"meta": meta, "workflow": []})
@@ -89,6 +95,7 @@ class Scrape(Resource):
         llm_api_key: Optional[str] = None,
         llm_base_url: Optional[str] = None,
         page_options: Optional[Union[ScrapePageOptions, Dict[str, Any]]] = None,
+        save_as_job: Optional[bool] = None,
     ) -> Robot:
         """Create a scrape robot::
 
@@ -103,6 +110,8 @@ class Scrape(Resource):
         :param llm_*: Self-hosted Maxun only, needed for ``summary`` and Smart Queries.
         :param page_options: A :class:`ScrapePageOptions` or dict, e.g.
             ``{"wait_for": 2000, "mobile": True}``.
+        :param save_as_job: Maxun Cloud: keep the robot in your robots list. Left
+            out (or False), it is a one-time run until you call ``robot.save_as_job()``.
         """
         call = "maxun.scrape(name, url, ...)"
         check_no_extra(args, call)
@@ -112,5 +121,5 @@ class Scrape(Resource):
         return await self.create(
             name, url, formats=formats, smart_queries=smart_queries, llm_provider=llm_provider,
             llm_model=llm_model, llm_api_key=llm_api_key, llm_base_url=llm_base_url, monitor=monitor,
-            page_options=page_options,
+            page_options=page_options, save_as_job=save_as_job,
         )

@@ -230,3 +230,57 @@ async def test_formats_go_in_output_formats(mock, cloud):
     await cloud.search("S", "q", mode="scrape")
     assert body(search)["searchConfig"]["outputFormats"] == ["markdown"]
     assert body(search)["formats"] == ["markdown"]
+
+
+# ---------- one-time runs (save_as_job) ----------
+
+
+async def test_save_as_job_sent_only_when_given(mock, cloud):
+    robots = mock.post("robots").respond(201, json={"data": robot_record("r1", "scrape", ephemeral=True)})
+    crawl = mock.post("crawl").respond(201, json={"data": robot_record("c1", "crawl")})
+    search = mock.post("search").respond(201, json={"data": robot_record("s1", "search")})
+    llm = mock.post("extract/llm").respond(json={"data": {"robotId": "a1"}})
+    mock.get("robots/a1").respond(json={"data": robot_record("a1", "extract")})
+    doc = mock.post("robots/document").respond(201, json={"data": robot_record("d1", "doc-extract")})
+
+    one_time = await cloud.scrape("Home", "https://e.com")
+    assert "saveAsJob" not in body(robots) and "saveAsJob" not in body(robots)["meta"]
+    assert one_time.is_saved is False
+
+    await cloud.scrape("Home", "https://e.com", save_as_job=True)
+    assert body(robots)["saveAsJob"] is True
+    await cloud.crawl("Docs", "https://e.com", save_as_job=True)
+    assert body(crawl)["saveAsJob"] is True
+    await cloud.search("News", "q", save_as_job=False)
+    assert body(search)["saveAsJob"] is False
+    await cloud.extract("Agent", "https://e.com", prompt="Product names and prices", save_as_job=True)
+    assert body(llm)["saveAsJob"] is True
+    await cloud.extract("Builder", "https://e.com", save_as_job=True).capture_text({"title": "h1"}).build()
+    assert body(robots)["saveAsJob"] is True
+    await cloud.documents.extract("Invoice", b"%PDF", "Total", file_name="a.pdf", save_as_job=True)
+    assert b'name="saveAsJob"\r\n\r\ntrue' in doc.calls[-1].request.content
+
+
+async def test_robot_save_as_job(mock, cloud):
+    mock.get("robots/r1").respond(json={"data": robot_record("r1", "scrape", ephemeral=True)})
+    save = mock.post("robots/r1/save").respond(json={"data": robot_record("r1", "scrape", name="Kept")})
+    robot = await cloud.robots.get("r1")
+    assert robot.is_saved is False
+    await robot.save_as_job("Kept")
+    assert body(save) == {"name": "Kept"}
+    assert robot.is_saved is True and robot.name == "Kept"
+    await robot.save_as_job()
+    assert save.call_count == 1  # already saved: no request
+
+
+async def test_self_hosted_always_saves(mock, self_hosted):
+    robots = mock.post("robots").respond(201, json={"data": robot_record("r1", "scrape")})
+    await self_hosted.scrape("Home", "https://e.com", save_as_job=True)
+    assert "saveAsJob" not in body(robots)
+    with pytest.raises(CloudOnlyError, match="One-time runs"):
+        await self_hosted.scrape("Home", "https://e.com", save_as_job=False)
+
+
+async def test_save_as_job_must_be_bool(cloud):
+    with pytest.raises(TypeError, match="save_as_job must be True or False"):
+        await cloud.scrape("Home", "https://e.com", save_as_job="yes")

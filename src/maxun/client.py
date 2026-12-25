@@ -254,14 +254,37 @@ class Client:
             raise NotFoundError(f"Robot {robot_id} not found", 404)
         return data
 
+    def save_as_job_field(self, save_as_job: Any) -> Dict[str, bool]:
+        """``saveAsJob`` for a create request. Left out unless given, so Maxun Cloud's
+        default (a one-time run) applies. Self-hosted Maxun always saves robots:
+        True is a no-op there, False raises CloudOnlyError."""
+        if save_as_job is None:
+            return {}
+        if not isinstance(save_as_job, bool):
+            raise TypeError("save_as_job must be True or False.")
+        if not self.is_cloud:
+            if not save_as_job:
+                self.require_cloud("One-time runs (save_as_job=False)")
+            return {}
+        return {"saveAsJob": save_as_job}
+
+    async def save_robot_as_job(self, robot_id: str, name: Optional[str] = None) -> dict:
+        """Save a one-time run as a robot (Maxun Cloud), optionally under a new name."""
+        self.require_cloud("Saving a one-time run (save_as_job)")
+        data = await self._data("POST", f"robots/{robot_id}/save", json={"name": name} if name is not None else {})
+        if not data:
+            raise MaxunError(f"Failed to save robot {robot_id}")
+        return data
+
     async def create_robot(self, workflow_file: dict) -> dict:
         meta = dict(workflow_file.get("meta") or {})
+        save_as_job = self.save_as_job_field(meta.pop("saveAsJob", None))
         monitor = meta.pop("monitor", None)
         robot_type = meta.pop("robotType", None) or meta.get("type")
         meta["type"] = robot_type
         if monitor is not None:
             meta["compareRuns"] = bool(monitor)
-        payload = {**workflow_file, "meta": meta}
+        payload = {**workflow_file, "meta": meta, **save_as_job}
         body = await self._request("POST", "robots", json=payload, timeout=120)
         data = body.get("data") if isinstance(body, dict) else None
         if not data:
@@ -411,6 +434,7 @@ class Client:
 
     async def extract_with_llm(self, options: dict) -> dict:
         payload = {k: v for k, v in dict(options).items() if v is not None}
+        payload.update(self.save_as_job_field(payload.pop("saveAsJob", None)))
         if payload.get("schema"):
             self.require_cloud("Custom JSON Schema extraction (schema)")
         monitor = payload.pop("monitor", None)
@@ -420,6 +444,7 @@ class Client:
 
     async def create_crawl_robot(self, url: str, options: dict) -> dict:
         payload = dict(options)
+        payload.update(self.save_as_job_field(payload.pop("saveAsJob", None)))
         # Both servers default to markdown, but Maxun Cloud reads crawl formats
         # only from crawlConfig.outputFormats, so they are always sent.
         formats = list(payload.get("formats") or ["markdown"])
@@ -429,6 +454,7 @@ class Client:
 
     async def create_search_robot(self, options: dict) -> dict:
         payload = dict(options)
+        payload.update(self.save_as_job_field(payload.pop("saveAsJob", None)))
         config = payload.get("searchConfig")
         check_search_cloud_only(self, config)
         monitor = payload.pop("monitor", None)
@@ -455,6 +481,7 @@ class Client:
         llm_base_url: Optional[str] = None,
         file_name: Optional[str] = None,
         schema: Optional[Dict[str, Any]] = None,
+        save_as_job: Optional[bool] = None,
     ) -> dict:
         """Create a document-extraction robot. Returns the raw response body
         (``{"data": robot, "extractionSchema": ...}``).
@@ -473,6 +500,7 @@ class Client:
             # Multipart fields are text, so the schema goes as JSON; the server parses it.
             form["schema"] = json.dumps(schema)
         form.update(build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url))
+        form.update({k: str(v).lower() for k, v in self.save_as_job_field(save_as_job).items()})
         body = await self._request(
             "POST", "robots/document", files=document_form_parts(file, file_name), data=form, timeout=300
         )
@@ -490,6 +518,7 @@ class Client:
         llm_model: Optional[str] = None,
         llm_api_key: Optional[str] = None,
         llm_base_url: Optional[str] = None,
+        save_as_job: Optional[bool] = None,
     ) -> dict:
         """Create a document-parse robot. ``output_formats`` defaults to all of
         markdown, html, links and summary. Returns the raw response body."""
@@ -506,6 +535,7 @@ class Client:
         if robot_name:
             form["robotName"] = robot_name
         form.update(build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url))
+        form.update({k: str(v).lower() for k, v in self.save_as_job_field(save_as_job).items()})
         files: List[Any] = document_form_parts(file, file_name)
         files.extend(("outputFormats[]", (None, fmt)) for fmt in formats)
         body = await self._request("POST", "robots/document-parse", files=files, data=form, timeout=300)
