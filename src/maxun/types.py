@@ -16,7 +16,7 @@ __all__ = [
     "ExtractionNotice", "ExtractionNoticeAction", "ExtractionStopReason",
     "RunErrorCode", "RunError", "PageMetadata", "JsonSchema",
     "Workflow", "WorkflowFile", "RobotData", "Run", "ApiResponse",
-    "ListLimitUpdate",
+    "ListLimitUpdate", "NetworkResponse",
     "MaxunError", "AuthenticationError", "NotFoundError", "ConflictError",
     "ValidationError", "RunFailedError", "CloudOnlyError", "CrawlPageChange",
     "DEFAULT_BASE_URL", "WEBHOOK_EVENTS", "CLOUD_HOST_SUFFIX", "is_cloud_url",
@@ -36,7 +36,8 @@ DEPRECATED_CLASSES = (
 RobotType = Literal["extract", "scrape", "crawl", "search", "doc-extract", "doc-parse"]
 RobotMode = Literal["normal", "bulk"]
 Format = Literal[
-    "markdown", "html", "rawHtml", "text", "links", "summary", "screenshot-visible", "screenshot-fullpage"
+    "markdown", "html", "rawHtml", "text", "links", "summary", "screenshot-visible", "screenshot-fullpage",
+    "network",
 ]
 DocumentFormat = Literal["markdown", "html", "links", "summary"]
 RunStatus = Literal["running", "queued", "success", "failed", "aborting", "aborted"]
@@ -236,9 +237,22 @@ class PageOptions:
 @dataclass
 class ScrapePageOptions(PageOptions):
     """:class:`PageOptions` for scrape robots, plus ``mobile`` (a 390x844
-    viewport with a mobile user agent)."""
+    viewport with a mobile user agent) and ``network_urls`` (Maxun Cloud: the
+    URL patterns of the ``network`` format; ``*`` matches any characters)."""
 
     mobile: Optional[bool] = None
+    network_urls: Optional[List[str]] = None
+
+
+class NetworkResponse(TypedDict):
+    """A response the page loaded, as the ``network`` format returns it.
+    ``body`` is text, or base64 when ``encoding`` says so."""
+
+    url: str
+    status: int
+    contentType: Optional[str]
+    body: str
+    encoding: Literal["utf8", "base64"]
 
 
 class ExtractionNotice(TypedDict, total=False):

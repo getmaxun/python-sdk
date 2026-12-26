@@ -5,7 +5,7 @@ from ._monitoring import changed_pages_from, compare_crawl, crawl_diff, crawl_pa
 from ._page_options import build_page_options
 from ._utils import warn
 from .client import Client
-from .types import ExtractionNotice, Format, MaxunError, ScrapePageOptions, TimeUnit, WebhookEvent
+from .types import ExtractionNotice, Format, MaxunError, NetworkResponse, ScrapePageOptions, TimeUnit, WebhookEvent
 
 
 def _clean_time(value: str) -> str:
@@ -134,6 +134,8 @@ def result_from_run(raw: dict, monitored: Optional[bool] = None) -> "RunResult":
         "links": [link["url"] if isinstance(link, dict) and "url" in link else link for link in links],
         "documentData": (output.get("scrapeDoc") or {}).get("data"),
     }
+    if isinstance(scrape.get("network"), list):
+        data["network"] = scrape["network"]
     metadata = _page_metadata(scrape.get("metadata") or output.get("metadata"))
     if metadata:
         data["metadata"] = metadata
@@ -304,6 +306,9 @@ def _result_fields(raw: dict, monitored: Optional[bool]) -> Dict[str, Any]:
     for key, source in _RESULT_FIELDS:
         if _has_value(data.get(source)):
             out[key] = data[source]
+    # An empty list is a result too: the page loaded nothing that matched.
+    if isinstance(data.get("network"), list):
+        out["network"] = data["network"]
     if raw.get("screenshots"):
         out["screenshots"] = raw["screenshots"]
     metadata = _page_metadata(data.get("metadata"))
@@ -339,6 +344,7 @@ class RunResult(dict):
 
     - ``run_id``, ``status``
     - ``markdown``, ``html``, ``raw_html``, ``text``, ``summary``, ``links`` - page content
+    - ``network`` - responses captured by the ``network`` format (list, Maxun Cloud)
     - ``text_data`` - fields captured with ``capture_text`` (dict)
     - ``list_data`` - items captured with ``capture_list`` or prompt extraction (list)
     - ``crawl_data`` - one entry per crawled page (list)
@@ -400,6 +406,11 @@ class RunResult(dict):
     def raw_html(self) -> Optional[str]:
         """The page's full HTML without any cleaning (the ``rawHtml`` format)."""
         return self.data.get("rawHtml")
+
+    @property
+    def network(self) -> List[NetworkResponse]:
+        """The matching responses the page loaded (the ``network`` format)."""
+        return self.data.get("network") or []
 
     @property
     def text(self) -> Optional[str]:

@@ -20,14 +20,17 @@ HEADERS_MAX = 50
 HEADER_VALUE_MAX_LENGTH = 4096
 COOKIES_MAX = 100
 COOKIE_FIELD_MAX_LENGTH = 500
+NETWORK_URLS_MAX = 10
+NETWORK_URL_MAX_LENGTH = 2048
 
 #: Options every page accepts (scrape, crawl and search), as snake_case names.
 PAGE_OPTION_KEYS = (
     "only_main_content", "wait_for", "wait_for_selector", "timeout", "include_tags",
     "exclude_tags", "headers", "cookies", "block_ads",
 )
-#: Scrape robots also accept ``mobile``.
-SCRAPE_OPTION_KEYS = PAGE_OPTION_KEYS + ("mobile",)
+#: Options only scrape robots accept.
+SCRAPE_ONLY_KEYS = ("mobile", "network_urls")
+SCRAPE_OPTION_KEYS = PAGE_OPTION_KEYS + SCRAPE_ONLY_KEYS
 
 _DISALLOWED_HEADERS = ("host", "content-length", "cookie")
 _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
@@ -74,6 +77,25 @@ def _check_tags(value: Any, name: str) -> List[str]:
         if len(selector) > SELECTOR_MAX_LENGTH:
             raise ValueError(f"{name}[{i}] must be at most {SELECTOR_MAX_LENGTH} characters.")
         out.append(selector.strip())
+    return out
+
+
+def _check_network_urls(value: Any, name: str) -> List[str]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        raise TypeError(f'{name} must be a list of URL patterns, e.g. ["*/api/products*"].')
+    if len(value) > NETWORK_URLS_MAX:
+        raise ValueError(f"{name} accepts at most {NETWORK_URLS_MAX} URL patterns, got {len(value)}.")
+    out = []
+    for i, pattern in enumerate(value):
+        if not isinstance(pattern, str):
+            raise TypeError(f"{name}[{i}] must be a string.")
+        if not pattern.strip():
+            raise ValueError(f"{name}[{i}] must not be empty.")
+        if len(pattern) > NETWORK_URL_MAX_LENGTH:
+            raise ValueError(f"{name}[{i}] must be at most {NETWORK_URL_MAX_LENGTH} characters.")
+        out.append(pattern.strip())
     return out
 
 
@@ -150,10 +172,10 @@ def build_page_options(value: Any, *, allow_mobile: bool, field: str = "page_opt
     options: Dict[str, Any] = {}
     for key, option in _as_dict(value, field).items():
         name = _snake(str(key))
-        if name == "mobile" and not allow_mobile:
+        if name in SCRAPE_ONLY_KEYS and not allow_mobile:
             if option is None:
                 continue
-            raise ValueError(f"{field}.mobile only applies to scrape robots, not to crawl or search pages.")
+            raise ValueError(f"{field}.{name} only applies to scrape robots, not to crawl or search pages.")
         if name not in allowed:
             raise ValueError(f"Unknown {field} key(s): {key}. Allowed: {', '.join(allowed)}.")
         if option is not None:
@@ -182,6 +204,10 @@ def build_page_options(value: Any, *, allow_mobile: bool, field: str = "page_opt
             tags = _check_tags(options[key], f"{field}.{key}")
             if tags:
                 out[key] = tags
+    if "network_urls" in options:
+        urls = _check_network_urls(options["network_urls"], f"{field}.network_urls")
+        if urls:
+            out["network_urls"] = urls
     if "headers" in options:
         headers = _check_headers(options["headers"], f"{field}.headers")
         if headers:

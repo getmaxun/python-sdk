@@ -32,6 +32,7 @@ On self-hosted Maxun, the LLM features (prompt extraction, document extraction, 
 | [`basic_crawl.py`](./basic_crawl.py) | Crawling part of a site |
 | [`basic_search.py`](./basic_search.py) | Web search in discover and scrape mode |
 | [`page_options.py`](./page_options.py) | Waits, selectors, headers, cookies, mobile; search country/lang; truncation notices |
+| [`network_responses.py`](./network_responses.py) | The JSON responses a page loads (Maxun Cloud) |
 | [`documents.py`](./documents.py) | Extracting from and converting PDF/DOCX/XLSX/CSV/images |
 | [`monitoring.py`](./monitoring.py) | Detecting changes between runs |
 | [`scheduling.py`](./scheduling.py) | Hourly, weekly and monthly schedules |

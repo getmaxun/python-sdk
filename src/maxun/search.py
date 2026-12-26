@@ -7,7 +7,7 @@ from ._resource import Resource
 from ._utils import check_concurrency, to_payload, warn
 from .llm_options import build_llm_payload
 from .robot import Robot
-from .scrape import check_formats
+from .scrape import PAGE_FORMATS, check_formats
 from .types import Format, LLMProvider, PageOptions, SearchConfig, SearchMode, SearchTimeRange
 
 
@@ -109,7 +109,7 @@ class Search(Resource):
             {
                 "name": name,
                 "searchConfig": payload,
-                **({"formats": check_formats(formats)} if formats else {}),
+                **({"formats": check_formats(formats, PAGE_FORMATS)} if formats else {}),
                 **({"monitor": bool(monitor)} if monitor is not None else {}),
                 **build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url),
             }

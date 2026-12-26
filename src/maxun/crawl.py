@@ -7,7 +7,7 @@ from ._resource import Resource
 from ._utils import check_concurrency, to_payload
 from .llm_options import build_llm_payload
 from .robot import Robot
-from .scrape import check_formats
+from .scrape import PAGE_FORMATS, check_formats
 from .types import CrawlConfig, CrawlMode, Format, LLMProvider, PageOptions
 
 
@@ -68,7 +68,7 @@ class Crawl(Resource):
             {
                 "name": name,
                 "crawlConfig": payload,
-                **({"formats": check_formats(formats)} if formats else {}),
+                **({"formats": check_formats(formats, PAGE_FORMATS)} if formats else {}),
                 **build_llm_payload(llm_provider, llm_model, llm_api_key, llm_base_url),
             },
         )
@@ -126,7 +126,7 @@ class Crawl(Resource):
         check_no_extra(args, call)
         url = check_url(url, call, name)
         name = check_name(name, call)
-        check_formats(formats)
+        check_formats(formats, PAGE_FORMATS)
         config = CrawlConfig(
             mode=mode, limit=limit, max_depth=max_depth, include_paths=include_paths,
             exclude_paths=exclude_paths, use_sitemap=use_sitemap, follow_links=follow_links,

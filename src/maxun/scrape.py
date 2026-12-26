@@ -7,7 +7,9 @@ from .llm_options import build_llm_payload
 from .robot import Robot
 from .types import Format, LLMProvider, ScrapePageOptions
 
-SCRAPE_FORMATS = ("markdown", "html", "rawHtml", "text", "links", "summary", "screenshot-visible", "screenshot-fullpage")
+SCRAPE_FORMATS = ("markdown", "html", "rawHtml", "text", "links", "summary", "screenshot-visible", "screenshot-fullpage", "network")
+#: Formats for crawl and search pages: ``network`` is only available for scrape robots.
+PAGE_FORMATS = tuple(f for f in SCRAPE_FORMATS if f != "network")
 
 
 def check_formats(formats: Optional[List[str]], allowed=SCRAPE_FORMATS) -> Optional[List[str]]:
@@ -45,7 +47,9 @@ class Scrape(Resource):
             returns the existing robot; different settings raise ConflictError.
         :param url: Page to scrape.
         :param formats: Any of markdown, html, rawHtml, text, links, summary,
-            screenshot-visible, screenshot-fullpage. Defaults to ["markdown"].
+            screenshot-visible, screenshot-fullpage, network. Defaults to
+            ["markdown"]. ``network`` (Maxun Cloud) returns the responses the
+            page loads from ``page_options.network_urls``.
         :param smart_queries: A question the LLM answers about the page on every
             run; read the answer from ``result.smart_query_result``.
         :param llm_*: Self-hosted Maxun only, needed for ``summary`` and
@@ -59,11 +63,20 @@ class Scrape(Resource):
             raise ValueError("url is required")
         scrape_options = build_page_options(page_options, allow_mobile=True)
 
+        formats = check_formats(formats) or ["markdown"]
+        has_patterns = bool((scrape_options or {}).get("networkUrls"))
+        if "network" in formats:
+            if not has_patterns:
+                raise ValueError('The "network" format needs page_options.network_urls, e.g. ["*/api/products*"].')
+            self.client.require_cloud("Network responses (the network format)")
+        elif has_patterns:
+            raise ValueError('page_options.network_urls only applies with "network" in formats.')
+
         meta: dict = {
             "name": name,
             "type": "scrape",
             "url": url,
-            "formats": check_formats(formats) or ["markdown"],
+            "formats": formats,
         }
         if smart_queries and smart_queries.strip():
             meta["promptInstructions"] = smart_queries.strip()
@@ -97,7 +110,9 @@ class Scrape(Resource):
         :param name: Robot name, as shown in Maxun.
         :param url: Page to scrape.
         :param formats: Any of markdown, html, rawHtml, text, links, summary,
-            screenshot-visible, screenshot-fullpage. Defaults to ["markdown"].
+            screenshot-visible, screenshot-fullpage, network. Defaults to
+            ["markdown"]. ``network`` (Maxun Cloud) returns the responses the
+            page loads from ``page_options.network_urls``.
         :param smart_queries: A question the LLM answers about the page on every run.
         :param monitor: Compare every run with the previous one.
         :param llm_*: Self-hosted Maxun only, needed for ``summary`` and Smart Queries.
