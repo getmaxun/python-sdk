@@ -12,6 +12,7 @@ from .client import Client
 from .crawl import Crawl
 from .documents import Documents
 from .extract import Extract
+from .recipes import Recipes
 from .robot import Robot
 from .scrape import Scrape
 from .search import Search
@@ -65,6 +66,8 @@ class Maxun:
         self.extract = Extract(client=self.client)
         self.documents = Documents(client=self.client)
         self.robots = Robots(client=self.client)
+        #: Ready-made monitors for a use case. Maxun Cloud only.
+        self.recipes = Recipes(client=self.client)
 
     async def status(self) -> dict:
         """Account info for this API key."""
@@ -212,7 +215,7 @@ class MaxunSync:
         except BaseException:
             self._runner.stop()
             raise
-        for name in ("scrape", "crawl", "search", "extract", "documents", "robots"):
+        for name in ("scrape", "crawl", "search", "extract", "documents", "robots", "recipes"):
             setattr(self, name, _SyncProxy(getattr(self._async, name), self._runner))
         self.config = self._async.config
 

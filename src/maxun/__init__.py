@@ -12,6 +12,7 @@ from .client import Client
 from .crawl import Crawl
 from .documents import Documents
 from .extract import Extract
+from .recipes import Recipes
 from .robot import Robot, RunResult
 from .scrape import Scrape
 from .search import Search
@@ -36,7 +37,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "Maxun", "MaxunSync", "Robots", "Client", "Crawl", "Documents", "Extract",
-    "Robot", "RunResult", "Scrape", "Search", "ExtractBuilder", "WorkflowBuilder",
+    "Recipes", "Robot", "RunResult", "Scrape", "Search", "ExtractBuilder", "WorkflowBuilder",
     "create_llm_provider", "BaseLLMProvider", "AnthropicProvider", "OpenAIProvider",
     "OllamaProvider", "LLMConfig", "LLMMessage", "LLMResponse",
     *[name for name in _types_all if name not in ("RunResult",)],

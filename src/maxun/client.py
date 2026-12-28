@@ -226,6 +226,13 @@ class Client:
         body = await self._request(method, path, **kwargs)
         return body.get("data") if isinstance(body, dict) else body
 
+    async def request_v1(self, method: str, path: str, **kwargs: Any) -> Any:
+        """Call the v1 API, which sits next to the SDK API. Maxun Cloud only."""
+        self.require_cloud("Recipes")
+        root = str(self.base_url).rstrip("/")
+        root = root[: -len("/sdk")] if root.endswith("/sdk") else root
+        return await self._data(method, f"{root}/v1/{path}", **kwargs)
+
     async def _handle(self, request: Any) -> Any:
         """Kept for backwards compatibility; prefer ``_data``."""
         try:
