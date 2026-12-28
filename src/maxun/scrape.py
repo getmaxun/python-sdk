@@ -65,11 +65,12 @@ class Scrape(Resource):
         scrape_options = build_page_options(page_options, allow_mobile=True)
 
         formats = check_formats(formats) or ["markdown"]
-        has_patterns = bool((scrape_options or {}).get("networkUrls"))
         if "network" in formats:
             self.client.require_cloud("Network responses (the network format)")
-        elif has_patterns:
-            raise ValueError('page_options.network_urls only applies with "network" in formats.')
+        else:
+            for key, option in (("networkUrls", "network_urls"), ("networkScrolls", "network_scrolls")):
+                if key in (scrape_options or {}):
+                    raise ValueError(f'page_options.{option} only applies with "network" in formats.')
 
         meta: dict = {
             "name": name,

@@ -21,6 +21,7 @@ HEADER_VALUE_MAX_LENGTH = 4096
 COOKIES_MAX = 100
 COOKIE_FIELD_MAX_LENGTH = 500
 NETWORK_URLS_MAX = 10
+NETWORK_SCROLLS_MAX = 50
 NETWORK_URL_MAX_LENGTH = 2048
 
 #: Options every page accepts (scrape, crawl and search), as snake_case names.
@@ -29,7 +30,7 @@ PAGE_OPTION_KEYS = (
     "exclude_tags", "headers", "cookies", "block_ads",
 )
 #: Options only scrape robots accept.
-SCRAPE_ONLY_KEYS = ("mobile", "network_urls")
+SCRAPE_ONLY_KEYS = ("mobile", "network_urls", "network_scrolls")
 SCRAPE_OPTION_KEYS = PAGE_OPTION_KEYS + SCRAPE_ONLY_KEYS
 
 _DISALLOWED_HEADERS = ("host", "content-length", "cookie")
@@ -204,6 +205,14 @@ def build_page_options(value: Any, *, allow_mobile: bool, field: str = "page_opt
             tags = _check_tags(options[key], f"{field}.{key}")
             if tags:
                 out[key] = tags
+    if "network_scrolls" in options:
+        scrolls = options["network_scrolls"]
+        if not _is_int(scrolls):
+            raise TypeError(f"{field}.network_scrolls must be an integer, not {type(scrolls).__name__}.")
+        if not 0 <= scrolls <= NETWORK_SCROLLS_MAX:
+            raise ValueError(f"{field}.network_scrolls must be between 0 and {NETWORK_SCROLLS_MAX}, got {scrolls}.")
+        if scrolls:
+            out["network_scrolls"] = scrolls
     if "network_urls" in options:
         urls = _check_network_urls(options["network_urls"], f"{field}.network_urls")
         if urls:

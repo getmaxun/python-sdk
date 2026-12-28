@@ -136,6 +136,7 @@ robot = await maxun.crawl("Docs", "https://docs.example.com", limit=20,
 | `cookies` | `Cookie(name, value, domain=None, path=None)` objects or dicts; `domain` defaults to the page's host | up to 100 |
 | `block_ads` | Block requests to common ad and tracker hosts | |
 | `mobile` | Phone viewport and user agent (scrape only) | |
+| `network_scrolls` | Scrolls to load more for the `network` format (scrape only, Maxun Cloud) | 0 to 50 |
 | `network_urls` | URL patterns for the `network` format (scrape only, Maxun Cloud) | 1 to 10, 2048 characters each |
 
 The SDK checks these before sending anything: a wrong type raises `TypeError`, a value out of range or an unknown option raises `ValueError`. For search robots, page options only apply with `mode="scrape"`.
@@ -161,6 +162,7 @@ for response in result.network:
 
 - Data requests (XHR/fetch calls answered with JSON, XML, CSV or text) are found automatically; known ads and analytics are left out.
 - To pick responses yourself, pass `page_options={"network_urls": ["*/api/products*"]}`. `*` matches any characters. A pattern without `*` must equal the full URL, so start with `https://` or `*`. Matching is case-sensitive; 1 to 10 patterns.
+- For feeds that load more as you scroll, `page_options={"network_scrolls": 5}` scrolls to the end of the page up to 5 times (at most 50). It stops at the end of the feed, at 20 responses or after 60 seconds, and costs 1 more credit per page, however many scrolls.
 - Text bodies come back as is, everything else base64-encoded (`encoding` says which).
 - At most 20 responses, 2 MiB per body and 8 MiB in total. Anything left out is reported in `notices`.
 - An empty list means nothing was captured, for example because the page has its data in the HTML. If the data arrives late, set `wait_for` or `wait_for_selector`.

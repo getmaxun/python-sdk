@@ -27,11 +27,12 @@ async def maxun():
 
 async def test_payload(mock, maxun):
     route = mock.post("robots").respond(201, json={"data": ROBOT})
-    for options in (ScrapePageOptions(network_urls=["*/api/*"], wait_for=5), {"networkUrls": ["*/api/*"], "waitFor": 5}):
+    for options in (ScrapePageOptions(network_urls=["*/api/*"], network_scrolls=3, wait_for=5),
+                    {"networkUrls": ["*/api/*"], "networkScrolls": 3, "waitFor": 5}):
         await maxun.scrape("S", "https://e.com", formats=["network"], page_options=options)
         meta = json.loads(route.calls[-1].request.content)["meta"]
         assert meta["formats"] == ["network"]
-        assert meta["scrapeOptions"] == {"waitFor": 5, "networkUrls": ["*/api/*"]}
+        assert meta["scrapeOptions"] == {"waitFor": 5, "networkScrolls": 3, "networkUrls": ["*/api/*"]}
 
 
 async def test_network_urls_optional(mock, maxun):
@@ -43,6 +44,9 @@ async def test_network_urls_optional(mock, maxun):
 
 @pytest.mark.parametrize("formats, options, err, match", [
     (["markdown"], {"network_urls": ["*"]}, ValueError, "only applies with"),
+    (["markdown"], {"network_scrolls": 2}, ValueError, "network_scrolls only applies with"),
+    (["network"], {"network_scrolls": 51}, ValueError, "between 0 and 50"),
+    (["network"], {"network_scrolls": "2"}, TypeError, "integer"),
     (["network"], {"network_urls": ["*"] * 11}, ValueError, "at most 10"),
     (["network"], {"network_urls": [" "]}, ValueError, "empty"),
     (["network"], {"network_urls": ["x" * 2049]}, ValueError, "2048"),

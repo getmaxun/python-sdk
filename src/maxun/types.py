@@ -239,10 +239,13 @@ class ScrapePageOptions(PageOptions):
     """:class:`PageOptions` for scrape robots, plus ``mobile`` (a 390x844
     viewport with a mobile user agent) and ``network_urls`` (Maxun Cloud:
     URL patterns for the ``network`` format; ``*`` matches any characters. Leave it
-    out to find the page's data requests automatically)."""
+    out to find the page's data requests automatically) and ``network_scrolls``
+    (scroll to the end of the page up to this many times, 0-50, so an infinite
+    feed loads more; 1 extra credit per page)."""
 
     mobile: Optional[bool] = None
     network_urls: Optional[List[str]] = None
+    network_scrolls: Optional[int] = None
 
 
 class NetworkResponse(TypedDict):
