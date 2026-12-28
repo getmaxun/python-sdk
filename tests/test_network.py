@@ -34,9 +34,14 @@ async def test_payload(mock, maxun):
         assert meta["scrapeOptions"] == {"waitFor": 5, "networkUrls": ["*/api/*"]}
 
 
+async def test_network_urls_optional(mock, maxun):
+    route = mock.post("robots").respond(201, json={"data": ROBOT})
+    await maxun.scrape("S", "https://e.com", formats=["network"])
+    meta = json.loads(route.calls[-1].request.content)["meta"]
+    assert meta["formats"] == ["network"] and "scrapeOptions" not in meta
+
+
 @pytest.mark.parametrize("formats, options, err, match", [
-    (["network"], None, ValueError, "needs page_options.network_urls"),
-    (["network"], {"network_urls": []}, ValueError, "needs page_options.network_urls"),
     (["markdown"], {"network_urls": ["*"]}, ValueError, "only applies with"),
     (["network"], {"network_urls": ["*"] * 11}, ValueError, "at most 10"),
     (["network"], {"network_urls": [" "]}, ValueError, "empty"),

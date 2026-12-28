@@ -237,8 +237,9 @@ class PageOptions:
 @dataclass
 class ScrapePageOptions(PageOptions):
     """:class:`PageOptions` for scrape robots, plus ``mobile`` (a 390x844
-    viewport with a mobile user agent) and ``network_urls`` (Maxun Cloud: the
-    URL patterns of the ``network`` format; ``*`` matches any characters)."""
+    viewport with a mobile user agent) and ``network_urls`` (Maxun Cloud:
+    URL patterns for the ``network`` format; ``*`` matches any characters. Leave it
+    out to find the page's data requests automatically)."""
 
     mobile: Optional[bool] = None
     network_urls: Optional[List[str]] = None

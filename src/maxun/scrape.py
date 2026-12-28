@@ -48,8 +48,9 @@ class Scrape(Resource):
         :param url: Page to scrape.
         :param formats: Any of markdown, html, rawHtml, text, links, summary,
             screenshot-visible, screenshot-fullpage, network. Defaults to
-            ["markdown"]. ``network`` (Maxun Cloud) returns the responses the
-            page loads from ``page_options.network_urls``.
+            ["markdown"]. ``network`` (Maxun Cloud) returns the data the page
+            loads in the background, found automatically or picked by
+            ``page_options.network_urls``.
         :param smart_queries: A question the LLM answers about the page on every
             run; read the answer from ``result.smart_query_result``.
         :param llm_*: Self-hosted Maxun only, needed for ``summary`` and
@@ -66,8 +67,6 @@ class Scrape(Resource):
         formats = check_formats(formats) or ["markdown"]
         has_patterns = bool((scrape_options or {}).get("networkUrls"))
         if "network" in formats:
-            if not has_patterns:
-                raise ValueError('The "network" format needs page_options.network_urls, e.g. ["*/api/products*"].')
             self.client.require_cloud("Network responses (the network format)")
         elif has_patterns:
             raise ValueError('page_options.network_urls only applies with "network" in formats.')
@@ -111,8 +110,9 @@ class Scrape(Resource):
         :param url: Page to scrape.
         :param formats: Any of markdown, html, rawHtml, text, links, summary,
             screenshot-visible, screenshot-fullpage, network. Defaults to
-            ["markdown"]. ``network`` (Maxun Cloud) returns the responses the
-            page loads from ``page_options.network_urls``.
+            ["markdown"]. ``network`` (Maxun Cloud) returns the data the page
+            loads in the background, found automatically or picked by
+            ``page_options.network_urls``.
         :param smart_queries: A question the LLM answers about the page on every run.
         :param monitor: Compare every run with the previous one.
         :param llm_*: Self-hosted Maxun only, needed for ``summary`` and Smart Queries.
