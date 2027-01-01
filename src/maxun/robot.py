@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
-from ._monitoring import changed_pages_from, compare_crawl, crawl_diff, crawl_pages, previous_successful_run
+from ._monitoring import changed_pages_from, compare_crawl, crawl_diff, crawl_pages, previous_crawl
 from ._page_options import build_page_options
 from ._utils import warn
 from .client import Client
@@ -635,12 +635,12 @@ class Robot(dict):
         output = (current or {}).get("serializableOutput") or {}
         if "_comparison" in output:
             return  # the server compared it
-        previous = previous_successful_run(runs, run_id)
+        previous, previous_pages = previous_crawl(runs, run_id)
         if previous is None:
             result["changedPages"] = {"added": [], "removed": [], "changed": []}
             return
         changed_formats, pages = compare_crawl(
-            crawl_pages((previous.get("serializableOutput") or {}).get("crawl")),
+            previous_pages,
             crawl_pages(output.get("crawl")) or (result.get("data") or {}).get("crawlData") or [],
         )
         result["hasChanges"] = bool(changed_formats)
@@ -722,7 +722,8 @@ class Robot(dict):
         ``format`` limits the diff to one output: ``"markdown"``, ``"text"`` or
         ``"html"`` for scrape and crawl robots, ``"captured-text"`` or
         ``"captured-list"`` for extract robots. Crawl diffs also list the
-        ``pages`` that were added, removed or changed.
+        ``pages`` that were added, removed or changed; a page that failed to
+        load in the run is not listed.
         """
         if self.type == "crawl":
             runs = await self._raw_runs()
@@ -731,7 +732,7 @@ class Robot(dict):
                 current = await self.client.get_run(self.id, run_id)
             output = current.get("serializableOutput") or {}
             if "_comparison" not in output:
-                return crawl_diff(run_id, previous_successful_run(runs, run_id), output.get("crawl"), format)
+                return crawl_diff(run_id, runs, output.get("crawl"), format)
         return await self.client.get_run_diff(self.id, run_id, format)
 
     # ---------- schedule ----------

@@ -11,7 +11,7 @@ output), the SDK leaves it alone.
 
 import difflib
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 COMPARABLE_FORMATS = ("text", "markdown", "html")
 
@@ -33,12 +33,32 @@ def crawl_pages(crawl_output: Any) -> List[dict]:
     return []
 
 
+def _run_pages(run: dict) -> List[dict]:
+    return crawl_pages((run.get("serializableOutput") or {}).get("crawl"))
+
+
 def _page_url(page: dict) -> str:
     return str((page.get("metadata") or {}).get("url") or page.get("url") or "")
 
 
 def _by_url(pages: List[dict]) -> Dict[str, dict]:
     return {_page_url(p): p for p in pages if not p.get("error")}
+
+
+def _failed_urls(pages: List[dict]) -> Set[str]:
+    """URLs the run tried but could not load."""
+    return {_page_url(p) for p in pages if p.get("error")} - set(_by_url(pages))
+
+
+def _comparable(previous: List[dict], current: List[dict]) -> Tuple[Dict[str, dict], Dict[str, dict]]:
+    """Both page sets by URL, without the pages that failed to load in either:
+    a failed load does not tell whether the page changed or still exists."""
+    failed = _failed_urls(previous) | _failed_urls(current)
+    prev, cur = (
+        {url: page for url, page in _by_url(pages).items() if url not in failed}
+        for pages in (previous, current)
+    )
+    return prev, cur
 
 
 def _document(pages: Dict[str, dict], fmt: str) -> str:
@@ -60,8 +80,9 @@ def _formats_present(*page_sets: Dict[str, dict]) -> List[str]:
 def compare_crawl(previous: List[dict], current: List[dict]) -> Tuple[List[str], Dict[str, List[str]]]:
     """Return ``(changed_formats, pages)`` where pages lists added, removed and
     changed page URLs."""
-    prev, cur = _by_url(previous), _by_url(current)
-    formats = _formats_present(cur)
+    prev, cur = _comparable(previous, current)
+    # Every loaded page shows the run's formats, also one left out of the comparison.
+    formats = _formats_present(_by_url(current))
     changed_formats = [
         fmt for fmt in formats
         if _normalize(_document(prev, fmt)) != _normalize(_document(cur, fmt))
@@ -98,18 +119,18 @@ def _line_diff(old: str, new: str) -> List[dict]:
 
 def crawl_diff(
     run_id: str,
-    previous_run: Optional[dict],
+    runs: List[dict],
     current_output: Any,
     format: Optional[str] = None,
 ) -> dict:
     """A diff dict shaped like the server's ``/runs/:id/diff`` response, plus ``pages``."""
+    previous_run, prev_pages = previous_crawl(runs, run_id)
     if previous_run is None:
         return {"runId": run_id, "previousRunId": None, "hasChanges": False,
                 "changedFormats": [], "diffs": [], "pages": {"added": [], "removed": [], "changed": []}}
-    prev_pages = crawl_pages((previous_run.get("serializableOutput") or {}).get("crawl"))
     cur_pages = crawl_pages(current_output)
     changed_formats, pages = compare_crawl(prev_pages, cur_pages)
-    prev, cur = _by_url(prev_pages), _by_url(cur_pages)
+    prev, cur = _comparable(prev_pages, cur_pages)
     formats = [f for f in changed_formats if not format or f == format]
     return {
         "runId": run_id,
@@ -126,6 +147,29 @@ def previous_successful_run(runs: List[dict], run_id: str) -> Optional[dict]:
     index = next((i for i, r in enumerate(runs) if r.get("runId") == run_id), None)
     older = runs[index + 1:] if index is not None else runs
     return next((r for r in older if r.get("status") == "success" and r.get("runId") != run_id), None)
+
+
+def previous_crawl(runs: List[dict], run_id: str) -> Tuple[Optional[dict], List[dict]]:
+    """The previous successful run and the pages to compare ``run_id`` with.
+
+    A page that failed to load in that run is looked up in older successful
+    runs, so a change made in the meantime is still found."""
+    previous = previous_successful_run(runs, run_id)
+    if previous is None:
+        return None, []
+    pages = _run_pages(previous)
+    failed = _failed_urls(pages)
+    for run in runs[runs.index(previous) + 1:]:
+        if not failed:
+            break
+        if run.get("status") != "success":
+            continue
+        older = _run_pages(run)
+        known = failed - _failed_urls(older)
+        pages = [p for p in pages if _page_url(p) not in known]
+        pages += [p for url, p in _by_url(older).items() if url in known]
+        failed -= known
+    return previous, pages
 
 
 def changed_pages_from(changes: Any) -> Dict[str, List[str]]:
