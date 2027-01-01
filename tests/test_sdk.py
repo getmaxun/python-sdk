@@ -657,6 +657,58 @@ async def test_crawl_first_run_and_unchanged(mock, maxun):
     assert not result.has_changes and result.changed_pages["changed"] == []
 
 
+def page(path, content):
+    return {"metadata": {"url": f"https://e.com/{path}"}, "markdown": content}
+
+
+def failed_page(path):
+    return {"metadata": {"url": f"https://e.com/{path}"}, "error": "page.goto: Timeout 30000ms exceeded."}
+
+
+NO_PAGES = {"added": [], "removed": [], "changed": []}
+A, B = page("a", "A"), page("b", "B")
+A_FAILED, B_FAILED = failed_page("a"), failed_page("b")
+
+
+@pytest.mark.parametrize("history, formats, pages", [
+    # Oldest run first; the last one is compared.
+    pytest.param([[A, B], [A, B_FAILED]], [], NO_PAGES, id="fails-now"),
+    pytest.param([[A, B], [A, B_FAILED], [A, B]], [], NO_PAGES, id="loads-again"),
+    pytest.param([[A, B], [A, B_FAILED], [A, B_FAILED], [A, B]], [], NO_PAGES, id="loads-again-after-two-failures"),
+    pytest.param([[A, B_FAILED], [A, B]], [], NO_PAGES, id="never-loaded-before"),
+    pytest.param([[A, B], [A, B_FAILED], [A, page("b", "B two")]], ["markdown"],
+                 {**NO_PAGES, "changed": ["https://e.com/b"]}, id="changed-while-failing"),
+    pytest.param([[A, B], [A, B_FAILED], [A]], ["markdown"],
+                 {**NO_PAGES, "removed": ["https://e.com/b"]}, id="removed-while-failing"),
+    pytest.param([[A_FAILED, B], [A]], ["markdown"],
+                 {**NO_PAGES, "removed": ["https://e.com/b"]}, id="removed-while-other-loads-again"),
+    pytest.param([[A], [A, B_FAILED], [A, B]], ["markdown"],
+                 {**NO_PAGES, "added": ["https://e.com/b"]}, id="new-page-failed-first"),
+    pytest.param([[A, B], [page("a", "A two"), B_FAILED]], ["markdown"],
+                 {**NO_PAGES, "changed": ["https://e.com/a"]}, id="other-page-changed"),
+])
+async def test_crawl_monitoring_with_failed_pages(mock, maxun, history, formats, pages):
+    mock.get("robots/c1").respond(json={"data": robot_record("c1", type_="crawl", compareRuns=True)})
+    last = f"run{len(history) - 1}"
+    mock.post("robots/c1/execute").respond(json={"data": {**RUN_RESULT, "runId": last}})
+    mock.get("robots/c1/runs").respond(json={"data": [
+        crawl_run(f"run{i}", f"2026-09-{i + 1:02}T10:00:00Z", crawled) for i, crawled in enumerate(history)]})
+    robot = await maxun.robots.get("c1")
+
+    result = await robot.run()
+    assert result.changed_pages == pages
+    assert result.changed_formats == formats and result.has_changes == bool(formats)
+
+    diff = await robot.get_run_diff(last)
+    assert diff["pages"] == pages
+    assert diff["changedFormats"] == formats and diff["hasChanges"] == bool(formats)
+    assert diff["previousRunId"] == f"run{len(history) - 2}"
+    edited = "".join(c["value"] for d in diff["diffs"] for c in d["changes"] if c["added"] or c["removed"])
+    for path in ("a", "b"):
+        touched = any(f"https://e.com/{path}" in urls for urls in pages.values())
+        assert touched or f"https://e.com/{path}" not in edited
+
+
 async def test_crawl_defers_to_server_comparison(mock, maxun):
     mock.get("robots/c1").respond(json={"data": robot_record("c1", type_="crawl", compareRuns=True)})
     mock.post("robots/c1/execute").respond(json={"data": {**RUN_RESULT, "runId": "new", "hasChanges": True,
